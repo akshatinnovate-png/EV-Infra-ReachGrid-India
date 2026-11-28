@@ -14,7 +14,7 @@
   const rupL = (l) => l == null || !isFinite(l) ? "—" : l >= 100 ? "₹" + (l / 100).toFixed(2) + " cr" : "₹" + nIN(l, l < 10 ? 1 : 0) + " L";
   const rup = (r) => r == null || !isFinite(r) ? "—" : "₹" + nIN(r);
   const DESK = window.RGDesktop || null;
-  const WS_KEYS = new Set(["evidence", "portfolio", "review", "scenarios", "ev_upload", "use_cal", "portfolio_counts", "fcfg"]);
+  const WS_KEYS = new Set(["evidence", "portfolio", "review", "scenarios", "ev_upload", "use_cal", "portfolio_counts", "fcfg", "grid_cap", "grid_cap_cfg", "bus_cfg", "bus_fleet"]);
   const store = {
     get(k, d) {
       if (DESK && WS_KEYS.has(k)) { const v = DESK.storeGet(k); return v == null ? d : v; }
@@ -55,7 +55,10 @@
     analysis: null, sens: null, osm: null, route: null, corridor: { from: null, to: null, range: 250, reserve: 20, buffer: 3, dcOnly: false },
   };
   S.opts.weights = { ...E.DEFAULTS.weights, ...(S.opts.weights || {}) };
-  const PM = window.RGPMEDrive;
+  const PM = window.RGPMEDrive, MD = window.RGModes;
+  /** route modes work on a from→to line (Trip check for cars, Freight for heavy vehicles); the others on regions */
+  const isRoute = () => S.mode === "corridor" || S.mode === "freight";
+  const MODES = ["atlas", "bus", "freight", "all", "corridor"];
   /** fills PM E-DRIVE costing and S-curve settings (scenarios saved before they existed get the defaults) */
   function normOpts(o) {
     const pm = o.pm || {}, sc = o.scurve || {};
@@ -77,6 +80,7 @@
     dc_share: { label: "DC fast-charging share of sites", short: "DC share", get: s => s.chargers ? s.dc_sites / s.chargers : null, fmt: v => pct(v, 0), worse: "low" },
     verified: { label: "Sites confirmed by ≥2 sources", short: "≥2 src", get: s => s.verified, fmt: v => pct(v, 0), worse: "low" },
     car_rate: { label: "Households owning a car (Census 2011)", short: "Car HH", get: s => s.car_rate, fmt: v => pct(v), worse: "high" },
+    ebus: { label: "e-buses registered since 2022 (VAHAN)", short: "e-buses", get: s => s.ev ? (s.ev.stock ? s.ev.stock.bus : Object.values(s.ev.years || {}).reduce((a, y) => a + (y.bus || 0), 0)) : null, fmt: v => nIN(v), worse: "high" },
   };
   const PAL = ["#fde7ef", "#f9bfd3", "#f28fb2", "#e05a94", "#b8306f", "#6e1446"];
 
@@ -92,12 +96,17 @@
       await loadScript("data/roads.js", p => setBoot(0.66 + p * 0.28));
       setBoot(0.96, "Assembling map");
       INDIA = window.RG_INDIA; ROADS = window.RG_ROADS;
+      await loadScript("data/pop2025.js").catch(() => null); await loadScript("data/aspirational.js").catch(() => null);
+      INDIA.pop2025 = window.RG_POP2025 ? window.RG_POP2025.districts : null;
+      INDIA.aspirational = new Set(window.RG_ASPIRATIONAL ? window.RG_ASPIRATIONAL.ids : []);
+      if (window.RG_POP2025 && !INDIA.sources.some(x => x.id === "worldpop2025")) { const m = window.RG_POP2025.meta; INDIA.sources.push({ id: "worldpop2025", title: "2025 population by district (WorldPop R2025A, 1 km, UN-adjusted)", publisher: "WorldPop, University of Southampton", url: m.url, licence: m.licence, observed: "estimate for 2025", retrieved: "2026-11-28", kind: "derived", limits: `Modelled estimate, not a count; used as district growth factors on Census 2011 cells (${m.state_ratio_used} districts use their state's ratio after boundary mismatch)`, sha256: m.sha256 }); }
+      if (window.RG_ASPIRATIONAL && !INDIA.sources.some(x => x.id === "aspirational")) INDIA.sources.push({ id: "aspirational", title: "Aspirational Districts Programme: 112 districts", publisher: "NITI Aayog (list as compiled on Wikipedia)", url: "https://en.wikipedia.org/wiki/Aspirational_Districts_Programme", licence: "public list (CC BY-SA compilation)", observed: "programme list", retrieved: "2026-11-28", kind: "observed", limits: "Matched to current district boundaries by name; renamed districts mapped by hand", sha256: "" });
       INDIA.districtById = new Map(INDIA.districts.map(d => [d.id, d]));
       INDIA.stateById = new Map(INDIA.states.map(s => [s.id, s]));
       INDIA.states.sort((a, b) => a.name.localeCompare(b.name));
       initStatic(); initMap(); initWindows(); initAsk(); initClock(); initWorkspace();
       const qs = new URLSearchParams(location.search), r = qs.get("r");
-      if (r || qs.has("app") || qs.get("mode") === "corridor") enterApp(qs.get("mode") === "corridor" ? "corridor" : null, true);
+      if (r || qs.has("app") || MODES.includes(qs.get("mode"))) enterApp(MODES.includes(qs.get("mode")) ? qs.get("mode") : null, true);
       setBoot(1, "Ready");
       setTimeout(() => $("#boot").classList.add("done"), 250);
       if (r) { const [sid, ds] = r.split("/"); if (INDIA.stateById.has(sid)) { await goState(sid, { instant: true }); if (ds) await goDistrict(`${sid}.${ds}`, { instant: true }); } else goIndia(); }
@@ -148,10 +157,33 @@
     const ti = DESK ? (DESK.info().tiles || { osm: true, key: "osm" }) : { osm: true, key: "osm" };
     tiles = L.tileLayer(DESK ? `/tiles/{s}/{z}/{x}/{y}.png?src=${ti.key}` : "https://tile.openstreetmap.org/{z}/{x}/{y}.png", { subdomains: "abc", maxZoom: 19, className: ti.osm ? "osm-muted" : "", attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' + (ti.osm ? "" : " · custom tile server") });
     map.attributionControl.setPrefix('<a href="#sources">ReachGrid data sources</a>');
-    ["context", "base", "roads", "cells", "route", "chargers", "places", "cands", "extra", "sites", "osm"].forEach(k => { G[k] = L.layerGroup().addTo(map); });
+    ["context", "base", "asp", "roads", "cells", "route", "gridcap", "chargers", "places", "cands", "extra", "sites", "modes", "osm"].forEach(k => { G[k] = L.layerGroup().addTo(map); });
     map.fitBounds([[6.5, 68], [35.7, 97.4]]);
   }
   function clearLayers(...ks) { ks.forEach(k => G[k].clearLayers()); }
+  /* NITI Aayog aspirational districts: a yellow outline over the choropleth (dark under-stroke for contrast) */
+  const isAsp = (did) => !!(INDIA.aspirational && INDIA.aspirational.has(did));
+  function drawAspirational(ds, w = 2.2) {
+    clearLayers("asp"); if (S.layers.asp === false || !INDIA.aspirational) return;
+    for (const d of ds) if (isAsp(d.id)) {
+      L.geoJSON(d.geom, { interactive: false, style: { color: "#1b1b1d", weight: w + 2, opacity: 0.55, fill: false } }).addTo(G.asp);
+      L.geoJSON(d.geom, { interactive: false, style: { color: "#f5c400", weight: w, opacity: 1, fill: false } }).addTo(G.asp);
+    }
+  }
+  const aspBadge = (did) => isAsp(did) ? `<div class="asp-badge">Aspirational district · NITI Aayog</div>` : "";
+  /* DISCOM feeder / transformer spare capacity uploaded by the user */
+  const gridCapPoints = () => (store.get("grid_cap", null) || {}).points || [];
+  function drawGridCap(bounds) {
+    clearLayers("gridcap"); const pts = gridCapPoints(); if (!pts.length || S.layers.gridcap === false) return;
+    for (const p of pts) { if (bounds && !bounds.contains([p.lat, p.lng])) continue;
+      const col = p.kva >= 200 ? "#2f7d5b" : p.kva >= 60 ? "#d99a00" : "#b11a52";
+      L.circleMarker([p.lat, p.lng], { radius: 5, color: "#1b1b1d", weight: 1, fillColor: col, fillOpacity: 0.9 }).bindTooltip(`${esc(p.name)} · spare ${nIN(p.kva)} kVA`, { className: "rg-tip" }).addTo(G.gridcap); }
+  }
+  function gridSummaryHTML(mw) {
+    const g = S.analysis && S.analysis.ctx.gridCap, n = gridCapPoints().length;
+    if (!n) return `<p class="sub">Grid capacity unknown. Load DISCOM feeder data under Plan → Grid capacity to check it.</p>`;
+    return `<p class="sub">DISCOM capacity: ${nIN(n)} points loaded${g && g.applied ? ` · public sites ${g.ok} fit, ${g.upgraded} need an upgrade, ${g.blocked} blocked, ${g.unknown} unknown` : ""}${mw != null ? ` · new load ${mw.toFixed(1)} MW` : ""}.</p>`;
+  }
   function setTiles(on) { if (on && !map.hasLayer(tiles)) tiles.addTo(map); if (!on && map.hasLayer(tiles)) map.removeLayer(tiles); $("#map").classList.toggle("tiles", on); }
 
   function breaks(vals) {
@@ -173,32 +205,33 @@
   /* draw India (states or districts choropleth) */
   function drawIndia() {
     setTiles(false); clearLayers("context", "base", "roads", "cells", "chargers", "places", "cands", "sites", "osm");
-    if (S.mode !== "corridor") clearLayers("route");
+    if (!isRoute()) clearLayers("route");
     const m = METRICS[S.metric];
     const feats = S.unit === "states" ? INDIA.states : INDIA.districts;
     const br = breaks(feats.map(f => m.get(f.stats)));
     const layers = [];
     for (const f of feats) {
       const val = m.get(f.stats);
-      const lyr = L.geoJSON(f.geom, { style: { color: "#1b1b1d", weight: S.unit === "states" ? 1.4 : 0.5, fillColor: S.mode === "corridor" ? "#f6f6f6" : colorFor(val, br, m.worse), fillOpacity: S.mode === "corridor" ? 0.85 : 0.92, className: "rg-region" } });
+      const lyr = L.geoJSON(f.geom, { style: { color: "#1b1b1d", weight: S.unit === "states" ? 1.4 : 0.5, fillColor: isRoute() ? "#f6f6f6" : colorFor(val, br, m.worse), fillOpacity: isRoute() ? 0.85 : 0.92, className: "rg-region" } });
       const name = f.name, st = INDIA.stateById.get(f.sid || f.id);
-      lyr.bindTooltip(`<b>${esc(name)}</b>${f.sid ? ` · ${esc(st.name)}` : ""}<br>${esc(m.label)}: <b>${m.fmt(val)}</b><br>${nIN(f.stats.chargers)} chargers · ${people(f.stats.pop)} people`, { className: "rg-tip", sticky: true });
+      lyr.bindTooltip(`<b>${esc(name)}</b>${f.sid ? ` · ${esc(st.name)}` : ""}${f.sid && isAsp(f.id) ? ` · <span style="color:#b38f00">aspirational</span>` : ""}<br>${esc(m.label)}: <b>${m.fmt(val)}</b><br>${nIN(f.stats.chargers)} chargers · ${people(f.stats.pop)} people`, { className: "rg-tip", sticky: true });
       lyr.on("mouseover", e => e.layer.setStyle({ weight: 3 })).on("mouseout", e => e.layer.setStyle({ weight: S.unit === "states" ? 1.4 : 0.5 }));
       lyr.on("click", () => {
-        if (S.mode === "corridor") return;
+        if (isRoute()) return;
         const all = layers.flatMap(l => l.getLayers()); lift(lyr.getLayers()[0], all);
         setTimeout(() => f.sid ? goState(f.sid).then(() => goDistrict(f.id)) : goState(f.id), 380);
       });
       lyr.addTo(G.base); layers.push(lyr);
     }
-    if (S.unit === "states" && S.mode !== "corridor") {
+    if (S.unit === "states" && !isRoute()) {
       for (const s of INDIA.states) {
         if (s.stats.area < 6000) continue;
         const c = L.geoJSON(s.geom).getBounds().getCenter();
         L.marker(c, { interactive: false, icon: L.divIcon({ className: "", html: `<div class="state-lbl">${esc(s.name.length > 16 ? s.name.split(" ").map(w => w[0]).join("") : s.name)}</div>`, iconSize: [120, 14], iconAnchor: [60, 7] }) }).addTo(G.places);
       }
     }
-    if (S.mode === "corridor" && ROADS) for (const [t, co] of ROADS.lines) L.polyline(co.map(([x, y]) => [y, x]), { color: "#1b1b1d", weight: t === 1 ? 1.2 : 0.6, opacity: 0.45, interactive: false, renderer: canvasR }).addTo(G.roads);
+    if (isRoute() && ROADS) for (const [t, co] of ROADS.lines) L.polyline(co.map(([x, y]) => [y, x]), { color: "#1b1b1d", weight: t === 1 ? 1.2 : 0.6, opacity: 0.45, interactive: false, renderer: canvasR }).addTo(G.roads);
+    if (!isRoute()) drawAspirational(INDIA.districts, S.unit === "states" ? 1.4 : 2); else clearLayers("asp");
     if (S.layers.chargersIndia) drawNationalChargers();
   }
   function drawNationalChargers(bounds) {
@@ -220,7 +253,7 @@
     for (const d of sd.districts) {
       const st = statOf(d.id), val = m.get(st);
       const lyr = L.geoJSON(d.geom, { style: { color: "#1b1b1d", weight: 1.2, fillColor: colorFor(val, br, m.worse), fillOpacity: 0.88, className: "rg-region" } });
-      lyr.bindTooltip(`<b>${esc(d.name)}</b><br>${esc(m.label)}: <b>${m.fmt(val)}</b><br>${nIN(st.chargers)} chargers · ${people(st.pop)} people`, { className: "rg-tip", sticky: true });
+      lyr.bindTooltip(`<b>${esc(d.name)}</b>${isAsp(d.id) ? ` · <span style="color:#b38f00">aspirational</span>` : ""}<br>${esc(m.label)}: <b>${m.fmt(val)}</b><br>${nIN(st.chargers)} chargers · ${people(st.pop)} people`, { className: "rg-tip", sticky: true });
       lyr.on("mouseover", e => e.layer.setStyle({ weight: 3 })).on("mouseout", e => e.layer.setStyle({ weight: 1.2 }));
       lyr.on("click", () => { const all = layers.flatMap(l => l.getLayers()); lift(lyr.getLayers()[0], all); setTimeout(() => goDistrict(d.id), 380); });
       lyr.addTo(G.base); layers.push(lyr);
@@ -229,6 +262,7 @@
     }
     if (S.layers.chargers) for (const d of sd.districts) for (const c of d.chargers) L.circleMarker([c[0], c[1]], { radius: 2.4, stroke: false, fillColor: isDC(c) ? "#111" : "#444", fillOpacity: 0.8, interactive: false, renderer: canvasR }).addTo(G.chargers);
     if (S.layers.roads) drawRoads(sd.districts.map(d => d.geom));
+    drawAspirational(sd.districts, 2.6); drawGridCap();
   }
   function drawContextStates(sid) {
     for (const s of INDIA.states) if (s.id !== sid) L.geoJSON(s.geom, { interactive: false, style: { color: "#1b1b1d", weight: 0.8, fill: true, fillColor: "#ffffff", fillOpacity: 0.35, dashArray: "2 3" } }).addTo(G.context);
@@ -253,7 +287,9 @@
       l.bindTooltip(esc(o.name), { className: "rg-tip", sticky: true }); l.on("click", () => goDistrict(o.id)); l.addTo(G.context);
     }
     L.geoJSON(d.geom, { interactive: false, style: { color: "#1b1b1d", weight: 3, fill: !S.layers.tiles, fillColor: "#ffffff", fillOpacity: 0.6 } }).addTo(G.base);
+    clearLayers("modes");
     if (S.layers.roads) drawRoads([d.geom]);
+    drawAspirational([d], 4); drawGridCap(L.geoJSON(d.geom).getBounds().pad(0.2));
     drawCells(); drawChargersDetail(d); drawPlaces(d);
   }
   function drawCells() {
@@ -318,6 +354,7 @@
       animate ? setTimeout(add, 90 * i) : add();
     });
     if (animate) setTimeout(drawCells, 90 * plan.selected.length); else drawCells();
+    drawModeLayers();
   }
 
   /* ------------------------------------------------------------------ navigation */
@@ -325,7 +362,7 @@
     const u = new URL(location.href);
     if (S.level === "india") u.searchParams.delete("r"); else u.searchParams.set("r", S.sid + (S.did ? "/" + S.did.split(".")[1] : ""));
     if (document.body.classList.contains("app-mode")) u.searchParams.set("app", "1");
-    if (S.mode === "corridor") u.searchParams.set("mode", "corridor"); else u.searchParams.delete("mode");
+    if (S.mode !== "atlas") u.searchParams.set("mode", S.mode); else u.searchParams.delete("mode");
     history.replaceState(null, "", u);
   }
   function curState() { return S.sid ? window.RG_STATE?.[S.sid] : null; }
@@ -333,12 +370,12 @@
 
   function goIndia(o = {}) {
     S.level = "india"; S.sid = S.did = null; S.analysis = null; S.sens = null; S.osm = null; S.tab = "overview";
-    if (S.mode !== "corridor") S.route = null;
+    if (!isRoute()) S.route = null;
     drawIndia(); map.flyToBounds([[6.5, 68], [35.7, 97.4]], { duration: o.instant ? 0 : 0.8 });
     render(); setURL();
   }
   async function goState(sid, o = {}) {
-    S.mode = "atlas";
+    if (isRoute()) { S.mode = "atlas"; S.route = null; S.freight = null; clearLayers("route"); }
     $("#insp-title").textContent = "Loading " + INDIA.stateById.get(sid).name + " …";
     const sd = await loadState(sid);
     S.level = "state"; S.sid = sid; S.did = null; S.analysis = null; S.sens = null; S.osm = null; S.selCand = null;
@@ -363,7 +400,8 @@
   function analysisArgs(opts = effOpts()) {
     if (opts.metric === "network") GRAPH ||= E.buildGraph(ROADS);
     return { india: INDIA, stateData: curState(), roads: ROADS, districtIds: S.level === "district" ? [S.did] : null, opts,
-      evidence: Evidence.all(), extraChargers: extraChargers(), evByDistrict: evMap(), graph: opts.metric === "network" ? GRAPH : null };
+      evidence: Evidence.all(), extraChargers: extraChargers(), evByDistrict: evMap(), graph: opts.metric === "network" ? GRAPH : null,
+      gridCap: { points: gridCapPoints(), cfg: store.get("grid_cap_cfg", {}) } };
   }
   /** user overrides of PM E-DRIVE category / station type, keyed by site position */
   const ovKey = (c) => c.lat.toFixed(4) + "," + c.lng.toFixed(4);
@@ -382,13 +420,15 @@
     const t0 = performance.now(), o = effOpts();
     const { ctx, cands } = Rg.analyse(analysisArgs(o));
     applyPmOverrides(cands, ctx, o);
+    if (o.metric === "street") applyStreet(ctx, cands, o);
     const plans = E.runScenarios(ctx, cands, o);
     S.analysis = { ctx, cands, plans, ms: performance.now() - t0, key: scenarioKey() };
     return S.analysis;
   }
   function scenarioKey() {
     const o = S.opts;
-    return fnv(JSON.stringify([INDIA.version, S.sid, S.did, o.tauKm, o.detour, o.chargerFilter, effOpts().budgetLakh, o.hardware, o.hardwareCost, o.siteCost, o.weights, o.metric, o.commercial, o.pm, o.pressureSource, Evidence.all().length, extraChargers().length, EVUpload.get() && EVUpload.get().at]));
+    return fnv(JSON.stringify([INDIA.version, S.sid, S.did, o.tauKm, o.detour, o.chargerFilter, effOpts().budgetLakh, o.hardware, o.hardwareCost, o.siteCost, o.weights, o.metric, o.commercial, o.pm, o.pressureSource, Evidence.all().length, extraChargers().length, EVUpload.get() && EVUpload.get().at,
+      o.popYear, o.aspWeight, o.bankYears, gridCapPoints().length, store.get("grid_cap_cfg", {}), S.street && S.street.did === S.did ? S.street.at : null]));
   }
   const rerun = debounce(() => {
     store.set("opts", S.opts);
@@ -396,6 +436,71 @@
     runAnalysis(); drawPlan(true); if (S.level === "district") drawChargersDetail(curDistrict());
     renderInspector(); updateStatus();
   }, 220);
+
+  /* ------------------------------------------------------------------ street-level routing (city plans) */
+  // Distances on the real street network from OSRM: each demand cell to its nearest listed chargers, and the best
+  // candidate sites to the cells around them. Requests are batched (≤ 100 points), cached (desktop: on disk) and
+  // spaced to respect the public server's limit; an agency can point Settings at its own OSRM server.
+  const OSRM_PUBLIC = "https://router.project-osrm.org";
+  async function osrmTable(points, sources, destinations) {
+    const coords = points.map(p => `${p.lng.toFixed(5)},${p.lat.toFixed(5)}`).join(";"), qs = `sources=${sources.join(";")}&destinations=${destinations.join(";")}`;
+    let r;
+    if (DESK) r = await fetch(`/proxy/osrm-table?coords=${encodeURIComponent(coords)}&${qs}`, { headers: { "X-Session-Token": (DESK.session() || {}).token || "" } });
+    else r = await fetch(`${OSRM_PUBLIC}/table/v1/driving/${coords}?${qs}&annotations=distance`);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json(); if (j.code !== "Ok") throw new Error(j.message || j.code);
+    return { d: j.distances, cached: r.headers.get("X-Cache") === "hit" };
+  }
+  async function streetRoute(force) {
+    const A = S.analysis; if (!A || S.level !== "district") return;
+    const o = S.opts, tau = o.tauKm, cells = A.ctx.cells, idx = A.ctx.chargerIdx, did = S.did;
+    if (!force && S.street && S.street.did === did && S.street.tau === tau) return rerun();
+    const box = $("#tabbody"), say2 = (t) => { const n = $("#street-prog"); if (n) n.textContent = t; else if (box) box.insertAdjacentHTML("afterbegin", `<div class="note" id="street-prog">${esc(t)}</div>`); };
+    const wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const cellDist = {}, candReach = {}; let n = 0, calls = 0;
+    try {
+      // 1. cells within reach of a charger by straight line: road distance to their 3 nearest chargers
+      const todo = cells.map((c, i) => i).filter(i => cells[i][2] > 0 && A.ctx.base.dist[i] / o.detour <= tau * 1.5);
+      for (let k = 0; k < todo.length; k += 25) {
+        const batch = todo.slice(k, k + 25), pts = batch.map(i => ({ lat: cells[i][1], lng: cells[i][0] })), dst = new Map();
+        for (const i of batch) for (const nn of idx.within(cells[i][1], cells[i][0], tau * 1.5).sort((a, b) => a.d - b.d).slice(0, 3)) if (!dst.has(nn.i) && pts.length + dst.size < 100) dst.set(nn.i, pts.length + dst.size);
+        if (!dst.size) continue;
+        const allPts = [...pts, ...[...dst.keys()].map(j => idx.pts[j])];
+        const t = await osrmTable(allPts, batch.map((_, b) => b), [...dst.values()]); calls++;
+        batch.forEach((i, b) => { const row = t.d[b] || []; let m = Infinity; for (const v of row) if (v != null && v / 1000 < m) m = v / 1000; if (isFinite(m)) cellDist[i] = m; });
+        n += batch.length; say2(`Routing on streets… demand cells ${nIN(n)} / ${nIN(todo.length)}`); if (!t.cached) await wait(DESK ? 250 : 1100);
+      }
+      // 2. the strongest candidate sites (and every site any plan picked): road distance to the cells around them
+      const picked = new Set(Object.values(A.plans).flatMap(p => p.selected.map(c => c.id)));
+      const cs = [...A.cands].sort((a, b) => (picked.has(b.id) - picked.has(a.id)) || b.score - a.score).slice(0, Math.max(120, picked.size));
+      const cIdx = new E.GridIndex(cells.map(c => ({ lat: c[1], lng: c[0] })), 0.05);
+      let m2 = 0;
+      for (const c of cs) {
+        const near = cIdx.within(c.lat, c.lng, tau).sort((a, b) => a.d - b.d).slice(0, 99);
+        if (!near.length) { candReach[c.id] = []; continue; }
+        const t = await osrmTable([{ lat: c.lat, lng: c.lng }, ...near.map(x => ({ lat: cells[x.i][1], lng: cells[x.i][0] }))], [0], near.map((_, b) => b + 1)); calls++;
+        candReach[c.id] = near.map((x, b) => [x.i, (t.d[0][b] ?? Infinity) / 1000]).filter(([, km]) => km <= tau * 1.2);
+        m2++; if (m2 % 5 === 0) say2(`Routing on streets… sites ${m2} / ${cs.length}`); if (!t.cached) await wait(DESK ? 250 : 1100);
+      }
+      S.street = { did, tau, at: Date.now(), cellDist, candReach, cells: Object.keys(cellDist).length, cands: m2, calls, src: DESK ? "OSRM via the desktop app, cached" : "OSRM public server" };
+      Audit.add("plan.street_routing", `${INDIA.districtById.get(did).name} · ${S.street.cells} cells · ${m2} sites · ${calls} requests`);
+      toast(`Street distances ready: ${nIN(S.street.cells)} cells, ${m2} sites`);
+    } catch (e) {
+      toast("Street routing unavailable (" + e.message + "); using straight line × detour");
+      S.opts.metric = "straight";
+    }
+    rerun();
+  }
+  /** replaces straight-line distances with street distances where routed (the rest keep straight line × detour) */
+  function applyStreet(ctx, cands, o) {
+    const T = S.street; if (!T || T.did !== S.did || T.tau !== o.tauKm) return;
+    const b = ctx.base; let cov = 0, ws = 0;
+    for (const [i, km] of Object.entries(T.cellDist)) if (km < b.dist[i] * 3) b.dist[i] = km;
+    ctx.cells.forEach((c, i) => { if (b.dist[i] <= o.tauKm) cov += c[2]; if (isFinite(b.dist[i])) ws += c[2] * b.dist[i]; });
+    b.covered = cov; b.coverage = b.total ? cov / b.total : 0; b.meanDist = b.total ? ws / b.total : 0;
+    for (const c of cands) if (T.candReach[c.id]) c.reach = T.candReach[c.id];
+    ctx.metric = "street";
+  }
 
   /* ------------------------------------------------------------------ windows */
   function initWindows() {
@@ -419,7 +524,7 @@
 
   function renderCrumbs() {
     const c = [["India", () => { S.mode = "atlas"; goIndia(); }]];
-    if (S.mode === "corridor") c.push(["Corridor check", () => { }]);
+    if (isRoute()) c.push([S.mode === "freight" ? "Freight corridor" : "Trip check", () => { }]);
     if (S.sid) c.push([INDIA.stateById.get(S.sid).name, () => goState(S.sid)]);
     if (S.did) c.push([INDIA.districtById.get(S.did).name, () => { }]);
     const el = $("#crumbs"); el.innerHTML = "";
@@ -455,7 +560,7 @@
   }
 
   function rankTable(rows, m, onClick) {
-    return `<div class="scroll"><table class="t"><thead><tr><th>#</th><th>Name</th><th class="n">${esc(m.short)}</th><th class="n">Sites</th></tr></thead><tbody>${rows.map((r, i) => `<tr class="click" data-id="${esc(r.id)}"><td>${i + 1}</td><td>${esc(r.name)}${r.stats.census_flag === "imputed" ? ' <span class="tag imp" title="Census apportioned">imp</span>' : ""}</td><td class="n">${m.fmt(m.get(r.stats))}</td><td class="n">${nIN(r.stats.chargers)}</td></tr>`).join("")}</tbody></table></div>`;
+    return `<div class="scroll"><table class="t"><thead><tr><th>#</th><th>Name</th><th class="n">${esc(m.short)}</th><th class="n">Sites</th></tr></thead><tbody>${rows.map((r, i) => `<tr class="click" data-id="${esc(r.id)}"><td>${i + 1}</td><td>${esc(r.name)}${isAsp(r.id) ? ' <span class="tag asp" title="NITI Aayog aspirational district">ADP</span>' : ""}</td><td class="n">${m.fmt(m.get(r.stats))}</td><td class="n">${nIN(r.stats.chargers)}</td></tr>`).join("")}</tbody></table></div>`;
   }
   function sortedByMetric(rows) {
     const m = METRICS[S.metric];
@@ -467,7 +572,7 @@
 
   function renderNav() {
     const body = $("#nav-body");
-    if (S.mode === "corridor") return renderCorridorNav(body);
+    if (isRoute()) return S.mode === "freight" ? renderFreightNav(body) : renderCorridorNav(body);
     if (S.level === "india") {
       $("#nav-title").textContent = "Navigator · India";
       const rows = sortedByMetric(S.unit === "states" ? INDIA.states : INDIA.districts.filter(d => d.stats.pop > 0)).map(r => ({ ...r, name: r.sid ? `${r.name} (${INDIA.stateById.get(r.sid).name.slice(0, 14)})` : r.name }));
@@ -476,7 +581,7 @@
         ${metricControls()}
         <div class="hdr"><span>Ranked: needs attention first</span><span class="sub">${rows.length}</span></div>
         ${rankTable(rows, METRICS[S.metric])}
-        <p class="sub">Click any ${S.unit === "states" ? "state on the map to pop it out" : "district to open it"}.</p>`;
+`;
       $$("[data-unit]", body).forEach(b => b.onclick = () => { S.unit = b.dataset.unit; drawIndia(); render(); });
       $$("tr[data-id]", body).forEach(tr => tr.onclick = () => S.unit === "states" ? goState(tr.dataset.id) : goDistrict(tr.dataset.id));
     } else {
@@ -495,20 +600,22 @@
   }
 
   /* ---------- inspector ---------- */
-  function tabs(list) {
-    return `<div class="tabs" role="tablist">${list.map(([k, t]) => `<button role="tab" data-tab="${k}" aria-selected="${S.tab === k}">${t}</button>`).join("")}</div>`;
+  function tabs(list, more = []) {
+    const inMore = more.find(([k]) => k === S.tab);
+    return `<div class="tabs" role="tablist">${list.map(([k, t]) => `<button role="tab" data-tab="${k}" aria-selected="${S.tab === k}">${t}</button>`).join("")}${more.length ? `<select class="tab-more" aria-label="More tabs" ${inMore ? 'data-on="1"' : ""}><option value="">${inMore ? esc(inMore[1]) : "More"} ▾</option>${more.map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select>` : ""}</div>`;
   }
-  function bindTabs(el) { $$("[data-tab]", el).forEach(b => b.onclick = () => { S.tab = b.dataset.tab; renderInspector(); }); }
+  function bindTabs(el) { $$("[data-tab]", el).forEach(b => b.onclick = () => { S.tab = b.dataset.tab; renderInspector(); }); const m = $(".tab-more", el); if (m) m.onchange = () => { if (m.value) { S.tab = m.value; renderInspector(); } }; }
 
   function renderInspector() {
     const el = $("#insp-body");
-    if (S.mode === "corridor") return renderCorridorInsp(el);
+    if (isRoute()) return S.mode === "freight" ? renderFreightInsp(el) : renderCorridorInsp(el);
     if (S.level === "india") return renderIndiaInsp(el);
+    if (S.level === "district" && (S.mode === "bus" || S.mode === "all")) return S.mode === "bus" ? renderBusInsp(el) : renderAllInsp(el);
     const isD = S.level === "district";
     const name = isD ? INDIA.districtById.get(S.did).name : INDIA.stateById.get(S.sid).name;
     $("#insp-title").textContent = `${name} · ${isD ? "District" : "State"} inspector`;
-    const T = [["overview", "Overview"], ["plan", "Plan"], ["forecast", "Forecast"], ["compare", "Compare"], ["validate", "Validate"], ["evidence", "Evidence"], ["portfolio", "Portfolio"], ["chargers", "Chargers"], ["ledger", "Ledger"]];
-    el.innerHTML = tabs(T) + `<div id="tabbody"></div>`;
+    const T = [["overview", "Overview"], ["plan", "Plan"], ["forecast", "Forecast"], ["compare", "Compare"], ["validate", "Validate"]], M = [["evidence", "Evidence"], ["portfolio", "Portfolio"], ["chargers", "Chargers"], ["ledger", "Ledger"]];
+    el.innerHTML = (isD ? aspBadge(S.did) : "") + tabs(T, M) + `<div id="tabbody"></div>`;
     bindTabs(el);
     const tb = $("#tabbody");
     if (["plan", "forecast", "compare", "validate", "evidence", "portfolio"].includes(S.tab) && !S.analysis) {
@@ -522,11 +629,18 @@
   function kpiGrid(st, extra = []) {
     const dcShare = st.chargers ? st.dc_sites / st.chargers : null;
     return `<div class="kpis">${[
-      [people(st.pop), "people (Census 2011)"], [nIN(st.chargers), "charging sites"], [nIN(st.per_lakh, 2), "per lakh people"],
+      ...(() => { const p = pop25Of(st); return p ? [[people(p), `people in 2025 (${people(st.pop)} in 2011)`]] : [[people(st.pop), "people (Census 2011)"]]; })(), [nIN(st.chargers), "charging sites"], [nIN(st.per_lakh, 2), "per lakh people"],
       [pct(st.coverage["10"], 0), "within 10 km*"], [km(st.mean_dist), "mean distance*"], [pct(dcShare, 0), "DC fast sites"],
       [st.median_kw ? st.median_kw + " kW" : "—", "median max power"], [st.median_price ? "₹" + st.median_price : "—", "median tariff /kWh"], [pct(st.verified, 0), "≥2-source sites"],
       ...extra].map(([b, s]) => `<div class="kpi"><b>${b}</b><span>${s}</span></div>`).join("")}</div>
-      <p class="sub" style="margin:5px 0 0">* straight-line from population-weighted demand cells, national charger set.</p>`;
+      <p class="sub" style="margin:5px 0 0">* straight line, national charger set.</p>`;
+  }
+  /** 2025 population of the current scope (WorldPop growth applied to Census 2011), or null */
+  function pop25Of(st) {
+    const P = INDIA.pop2025; if (!P || S.opts.popYear === 2011) return null;
+    if (S.level === "district" && S.did) return P[S.did] ? P[S.did][0] : null;
+    const ds = S.level === "state" && S.sid ? INDIA.districts.filter(d => d.sid === S.sid) : INDIA.districts;
+    return ds.reduce((a, d) => a + (P[d.id] ? P[d.id][0] : d.stats.pop), 0);
   }
   function operatorsBars(ops) {
     const max = Math.max(1, ...ops.map(o => o[1]));
@@ -587,38 +701,59 @@
   /* ---------- plan tab ---------- */
   function tabPlan(tb) {
     const A = S.analysis, o = S.opts, P = A.plans;
+    const OBJ = [["greedy", "Most people per ₹"], ["equity", "Worst-served first"], ["corridor", "Highway sites"], ["bankable", "Bankable sites only"], ["commercial", "Most demand captured"]].filter(([k]) => P[k]);
+    const gc = gridCapPoints(), gcc = { ...MD.GRID_DEFAULTS, ...store.get("grid_cap_cfg", {}) }, G0 = A.ctx.gridCap || {};
+    const street = S.level === "district", stOK = S.street && S.street.did === S.did && S.street.tau === o.tauKm;
     const ctrl = `
       <div class="grid2">
-        <label class="f">Planning objective<select id="objective">${[["greedy", "Coverage (max people reached per ₹)"], ["equity", "Equity (worst-served first)"], ["corridor", "Corridor reach (highway sites)"], ["commercial", "Commercial screening (demand captured)"]].map(([k, n]) => `<option value="${k}" ${S.planKey === k ? "selected" : ""}>${n}</option>`).join("")}</select></label>
-        <label class="f">Distance metric<select data-o="metric"><option value="straight" ${o.metric !== "network" ? "selected" : ""}>Straight line × detour</option><option value="network" ${o.metric === "network" ? "selected" : ""}>Highway network (routed)</option></select></label>
-        <label class="f"><span class="row"><span>Access threshold τ</span><b>${o.tauKm} km</b></span><input type="range" min="2" max="50" step="1" value="${o.tauKm}" data-o="tauKm"></label>
-        <label class="f"><span class="row"><span>Road detour factor</span><b>×${o.detour}</b></span><input type="range" min="1" max="1.8" step="0.05" value="${o.detour}" data-o="detour"></label>
+        <label class="f">Objective<select id="objective">${OBJ.map(([k, n]) => `<option value="${k}" ${S.planKey === k ? "selected" : ""}>${n}</option>`).join("")}</select></label>
         ${S.level === "state" ? `<label class="f"><span class="row"><span>State budget</span><b>${rupL(effOpts().budgetLakh)}</b></span><input type="range" min="100" max="20000" step="50" value="${effOpts().budgetLakh}" data-o="budgetStateLakh"></label>` : `<label class="f"><span class="row"><span>Budget</span><b>${rupL(o.budgetLakh)}</b></span><input type="range" min="20" max="2000" step="10" value="${o.budgetLakh}" data-o="budgetLakh"></label>`}
-        ${o.pm.enabled ? `<label class="f">Budget counts<select data-pm="budgetBasis"><option value="total" ${o.pm.budgetBasis === "total" ? "selected" : ""}>Total project cost</option><option value="subsidy" ${o.pm.budgetBasis === "subsidy" ? "selected" : ""}>PM E-DRIVE subsidy envelope</option><option value="net" ${o.pm.budgetBasis === "net" ? "selected" : ""}>Agency outlay after subsidy</option></select></label>` : `<label class="f">Hardware per site<select data-o="hardware"><option value="dc60" ${o.hardware === "dc60" ? "selected" : ""}>DC 60 kW (${rupL(o.hardwareCost.dc60)})</option><option value="dc30" ${o.hardware === "dc30" ? "selected" : ""}>DC 30 kW (${rupL(o.hardwareCost.dc30)})</option><option value="ac22" ${o.hardware === "ac22" ? "selected" : ""}>AC 22 kW ×2 (${rupL(o.hardwareCost.ac22)})</option></select></label>`}
+        <label class="f"><span class="row"><span>Within</span><b>${o.tauKm} km</b></span><input type="range" min="2" max="50" step="1" value="${o.tauKm}" data-o="tauKm"></label>
+        ${S.planKey === "bankable" ? `<label class="f"><span class="row"><span>Pays back within</span><b>${o.bankYears} yrs</b></span><input type="range" min="2" max="15" step="1" value="${o.bankYears}" data-o="bankYears"></label>` : `<label class="lgrow" style="align-self:end"><input type="checkbox" data-pmb="enabled" ${o.pm.enabled ? "checked" : ""}> PM E-DRIVE costing</label>`}
       </div>
-      <div class="pmbar"><label class="lgrow"><input type="checkbox" data-pmb="enabled" ${o.pm.enabled ? "checked" : ""}> <b>PM E-DRIVE costing</b> (Guidelines 26 Sep 2025, BEE benchmarks Oct 2025)</label>
-        ${o.pm.enabled ? `<label class="lgrow"><input type="checkbox" data-pmb="preferSwap" ${o.pm.preferSwap ? "checked" : ""}> battery swapping (Cat D) for 2W/3W hubs</label><label class="lgrow"><input type="checkbox" data-pmb="capACatA" ${o.pm.capACatA ? "checked" : ""}> keep Category A ≤ 20% of subsidy</label>` : ""}</div>
-      <label class="f">Existing chargers that count<select data-o="chargerFilter"><option value="all" ${o.chargerFilter === "all" ? "selected" : ""}>All listed sites</option><option value="dc" ${o.chargerFilter === "dc" ? "selected" : ""}>DC fast only (≥15 kW or DC guns)</option><option value="verified" ${o.chargerFilter === "verified" ? "selected" : ""}>Confirmed by ≥2 sources only</option></select></label>
-      <details><summary class="mono" style="cursor:pointer;font-size:11.5px">Score weights & cost assumptions</summary>
+      <details class="opt"><summary>More options</summary>
+        <div class="grid2">
+          <label class="f">Distance<select id="dmetric"><option value="straight" ${o.metric === "straight" ? "selected" : ""}>Straight line × detour</option><option value="network" ${o.metric === "network" ? "selected" : ""}>Highway network</option>${street ? `<option value="street" ${o.metric === "street" ? "selected" : ""}>Street network (OSRM)</option>` : ""}</select></label>
+          <label class="f"><span class="row"><span>Detour factor</span><b>×${o.detour}</b></span><input type="range" min="1" max="1.8" step="0.05" value="${o.detour}" data-o="detour"></label>
+          <label class="f">Population<select data-o="popYear"><option value="2025" ${o.popYear !== 2011 ? "selected" : ""}>2025 (WorldPop × Census)</option><option value="2011" ${o.popYear === 2011 ? "selected" : ""}>Census 2011</option></select></label>
+          <label class="f">Existing chargers<select data-o="chargerFilter"><option value="all" ${o.chargerFilter === "all" ? "selected" : ""}>All listed</option><option value="dc" ${o.chargerFilter === "dc" ? "selected" : ""}>DC fast only</option><option value="verified" ${o.chargerFilter === "verified" ? "selected" : ""}>≥2 sources only</option></select></label>
+          ${o.pm.enabled ? `<label class="f">Budget counts<select data-pm="budgetBasis"><option value="total" ${o.pm.budgetBasis === "total" ? "selected" : ""}>Project cost</option><option value="subsidy" ${o.pm.budgetBasis === "subsidy" ? "selected" : ""}>Subsidy</option><option value="net" ${o.pm.budgetBasis === "net" ? "selected" : ""}>Outlay after subsidy</option></select></label>` : `<label class="f">Hardware<select data-o="hardware"><option value="dc60" ${o.hardware === "dc60" ? "selected" : ""}>DC 60 kW</option><option value="dc30" ${o.hardware === "dc30" ? "selected" : ""}>DC 30 kW</option><option value="ac22" ${o.hardware === "ac22" ? "selected" : ""}>AC 22 kW ×2</option></select></label>`}
+          ${S.planKey === "bankable" ? `<label class="lgrow" style="align-self:end"><input type="checkbox" data-pmb="enabled" ${o.pm.enabled ? "checked" : ""}> PM E-DRIVE costing</label>` : `<span></span>`}
+        </div>
+        <label class="lgrow"><input type="checkbox" id="aspw" ${o.aspWeight > 1 ? "checked" : ""}> <span class="asp-dot"></span> prioritise aspirational districts (people count ×1.5)</label>
+        ${o.pm.enabled ? `<label class="lgrow"><input type="checkbox" data-pmb="preferSwap" ${o.pm.preferSwap ? "checked" : ""}> battery swapping for 2W/3W hubs</label><label class="lgrow"><input type="checkbox" data-pmb="capACatA" ${o.pm.capACatA ? "checked" : ""}> Category A ≤ 20% of subsidy</label>` : ""}
+        ${o.metric === "street" ? `<div class="note">${stOK ? `Street distances: ${nIN(S.street.cells)} demand cells and ${nIN(S.street.cands)} sites routed (${esc(S.street.src)}).` : `Street distances are not routed yet for this district.`} <button class="linkbtn" id="street-go">${stOK ? "Route again" : "Route on streets now"}</button></div>` : ""}
+      </details>
+      <details class="opt" ${gc.length ? "" : ""}><summary>Grid capacity (DISCOM)${gc.length ? ` · ${nIN(gc.length)} points` : ""}</summary>
+        <p class="sub">CSV with <span class="mono">lat, lng, spare_kva</span> (and optionally <span class="mono">name</span>) for feeders or distribution transformers. Sites snap to the nearest point within the radius and share its spare capacity.</p>
+        <div class="grid2">
+          <label class="f">If a site needs more<select id="gc-pol"><option value="upgrade" ${gcc.policy === "upgrade" ? "selected" : ""}>Charge the upgrade</option><option value="exclude" ${gcc.policy === "exclude" ? "selected" : ""}>Exclude the site</option></select></label>
+          <label class="f">Upgrade ₹ L per kVA<input type="number" min="0" step="0.01" id="gc-cost" value="${gcc.upgradeLakhPerKva}"></label>
+          <label class="f">Snap radius (km)<input type="number" min="0.2" step="0.1" id="gc-rad" value="${gcc.radiusKm}"></label>
+          <label class="f">No point nearby<select id="gc-unk"><option value="keep" ${gcc.unknown === "keep" ? "selected" : ""}>Keep (unknown)</option><option value="exclude" ${gcc.unknown === "exclude" ? "selected" : ""}>Exclude</option></select></label>
+        </div>
+        ${G0.applied ? `<p class="sub">This plan: ${G0.ok} sites fit · ${G0.upgraded} need an upgrade · ${G0.blocked} excluded · ${G0.unknown} unknown.</p>` : ""}
+        <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm" id="gc-load">Load CSV</button>${gc.length ? `<button class="btn sm ghost" id="gc-clear">Clear</button>` : ""}</div>
+      </details>
+      <details class="opt"><summary>Weights and cost assumptions</summary>
         ${Object.keys(o.weights).map(k => `<label class="f"><span class="row"><span>${k}</span><b>${o.weights[k].toFixed(2)}</b></span><input type="range" min="0" max="0.6" step="0.05" value="${o.weights[k]}" data-w="${k}"></label>`).join("")}
         <div class="grid2">${Object.keys(o.siteCost).map(k => `<label class="f">Site cost: ${k} (₹ L)<input type="number" min="0" step="1" value="${o.siteCost[k]}" data-sc="${k}"></label>`).join("")}</div>
         ${o.pm.enabled ? `<div class="hdr" style="margin-top:10px"><span>PM E-DRIVE cost assumptions</span><span class="sub">replace with quotes / DISCOM demand notes</span></div>
         <div class="grid2">${[["gstRate", "GST on EVSE (benchmarks incl. GST)", 0.01], ["evseActualFactor", "EVSE price ÷ benchmark", 0.05], ["upstreamFactor", "DISCOM demand note ÷ BEE estimate", 0.05], ["htLakhPerKm", "HT extension ₹ L / km (substations)", 0.5]].map(([k, n, st]) => `<label class="f">${n}<input type="number" min="0" step="${st}" value="${o.pm[k]}" data-pmn="${k}"></label>`).join("")}</div>` : ""}
         <div class="hdr" style="margin-top:10px"><span>Commercial assumptions (hypotheses)</span></div>
         <div class="grid2">${[["evShare", "EV share of vehicle households", 0.005], ["sessionsPerEvWeek", "Public sessions per EV per week", 0.1], ["kwhPerSession", "kWh per session", 1], ["marginPerKwh", "Gross margin ₹/kWh", 0.5], ["opexLakhYr", "Opex ₹ lakh/yr", 0.5]].map(([k, n, st]) => `<label class="f">${n}<input type="number" min="0" step="${st}" value="${(o.commercial || E.DEFAULTS.commercial)[k]}" data-cm="${k}"></label>`).join("")}</div>
-        <button class="linkbtn" id="reset-opts">Reset to proposal defaults</button>
-        <p class="sub">Costs are planning assumptions, not quotes. Grid connection costs vary widely and are unknown until a DISCOM study.</p>
+        <button class="linkbtn" id="reset-opts">Reset to defaults</button>
       </details>`;
     const rows = Object.entries(P).map(([k, p]) => {
       const m = p.metrics;
       return `<div class="brow ${k === S.planKey ? "active" : ""}"><div class="top"><button class="nm" data-plan="${k}">${esc(p.name)}</button><span class="v">${pct(m.coverage)}</span></div>
         <div class="rail"><s style="left:${A.ctx.base.coverage * 100}%" title="baseline"></s><i style="left:${m.coverage * 100}%"></i></div>
-        <small>${m.sites} sites · ${rupL(m.cost)} · +${people(m.newlyCovered)} covered · ${m.costPerPerson ? rup(m.costPerPerson) + "/person" : "—"} · worst-served reached ${pct(m.worstServed, 0)} · equity gap ${m.equityGap != null ? (m.equityGap * 100).toFixed(0) + " pt" : "—"}</small></div>`;
+        <small title="${m.costPerPerson ? rup(m.costPerPerson) + " per person · " : ""}worst-served reached ${pct(m.worstServed, 0)} · equity gap ${m.equityGap != null ? (m.equityGap * 100).toFixed(0) + " pt" : "—"}">${m.sites} sites · ${rupL(m.cost)} · +${people(m.newlyCovered)}</small></div>`;
     }).join("");
     const plan = P[S.planKey];
     const sites = plan.selected.map((c, i) => {
       const step = plan.steps[i];
-      return `<div class="siteRow ${S.selCand === c.id ? "on" : ""}" data-c="${c.id}"><div class="num">${i + 1}</div><div><b>${esc(c.label)}</b>${reviewBadge(c.id)}${c.evidence ? ` <span class="tag obs">evidence</span>` : ""}<br><span class="sub">${c.pm ? `<span class="tag cat cat${c.pm.category}" title="${esc(PM.CATEGORIES[c.pm.category].label)}">Cat ${c.pm.category}</span> ${esc(c.pm.archLabel)} · subsidy ${rupL(c.pm.subsidy)} · ` : ""}${esc(c.host)} · score ${c.score.toFixed(0)}${c.missing.length ? ` · <span title="renormalised">${c.missing.length} unknown</span>` : ""}${step ? (step.unit ? ` · ${nIN(step.gain)} veh. HH captured` : ` · +${people(step.gain)} ${S.planKey === "equity" ? "weighted " : ""}covered`) : ""}</span></div><div style="text-align:right">${rupL(c.cost)}<br><span class="tag ${({ High: "obs", Medium: "der", Low: "imp" })[E.confidenceFor(c, A.ctx).grade]}">${E.confidenceFor(c, A.ctx).grade}</span></div></div>`;
+      return `<div class="siteRow ${S.selCand === c.id ? "on" : ""}" data-c="${c.id}"><div class="num">${i + 1}</div><div><b>${esc(c.label)}</b>${reviewBadge(c.id)}${c.evidence ? ` <span class="tag obs">evidence</span>` : ""}<br><span class="sub">${c.pm ? `<span class="tag cat cat${c.pm.category}" title="${esc(PM.CATEGORIES[c.pm.category].label)}">Cat ${c.pm.category}</span> ${esc(c.pm.archLabel)} · ` : ""}${step ? (step.unit ? `${nIN(step.gain)} veh. HH` : `+${people(step.gain)}`) : `score ${c.score.toFixed(0)}`}${c.bank && c.bank.payback != null ? ` · pays back ${c.bank.payback.toFixed(1)} yrs` : ""}${c.gridCap && c.gridCap.status === "upgrade" ? ` · <span title="DISCOM capacity short by ${nIN(c.gridCap.need - c.gridCap.point.kva)} kVA">grid upgrade</span>` : ""}</span></div><div style="text-align:right">${rupL(c.cost)}<br><span class="tag ${({ High: "obs", Medium: "der", Low: "imp" })[E.confidenceFor(c, A.ctx).grade]}">${E.confidenceFor(c, A.ctx).grade}</span></div></div>`;
     }).join("") || `<p class="sub">No candidate adds coverage within this budget. Try a larger budget or threshold.</p>`;
     tb.innerHTML = `${ctrl}
       <div class="hdr"><span>Scenario board · baseline ${pct(A.ctx.base.coverage)}</span><span class="sub" id="opt-ms" title="full re-analysis: candidates, scores and all six plans">${A.cands.length} candidates · re-optimised in ${A.ms.toFixed(0)} ms</span></div>
@@ -634,7 +769,7 @@
       ${o.pm.enabled ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px"><button class="btn sm" data-x="sna">PM E-DRIVE proposal (Annexures B/C/D, .xlsx)</button><button class="btn sm" data-x="fsr">Feasibility study report (PDF)</button></div>` : ""}
       ${savedScenariosHTML()}
       <div class="note">Shortlist for field validation, not a construction decision. Each site still needs land, DISCOM grid capacity, permits and demand checks.</div>`;
-    $$("input[data-o],select[data-o]", tb).forEach(i => i.addEventListener("input", () => { const k = i.dataset.o; S.opts[k] = i.type === "range" ? +i.value : i.value; i.closest("label").querySelector("b") && (i.closest("label").querySelector("b").textContent = k === "budgetLakh" || k === "budgetStateLakh" ? rupL(+i.value) : k === "tauKm" ? i.value + " km" : k === "detour" ? "×" + i.value : ""); rerun(); }));
+    $$("input[data-o],select[data-o]", tb).forEach(i => i.addEventListener("input", () => { const k = i.dataset.o; S.opts[k] = i.type === "range" || k === "popYear" ? +i.value : i.value; i.closest("label").querySelector("b") && (i.closest("label").querySelector("b").textContent = k === "budgetLakh" || k === "budgetStateLakh" ? rupL(+i.value) : k === "tauKm" ? i.value + " km" : k === "detour" ? "×" + i.value : k === "bankYears" ? i.value + " yrs" : ""); rerun(); }));
     $$("input[data-w]", tb).forEach(i => i.addEventListener("input", () => { S.opts.weights = { ...S.opts.weights, [i.dataset.w]: +i.value }; i.closest("label").querySelector("b").textContent = (+i.value).toFixed(2); rerun(); }));
     $$("[data-pm]", tb).forEach(i => i.addEventListener("change", () => { S.opts.pm = { ...S.opts.pm, [i.dataset.pm]: i.value }; Audit.add("plan.pmedrive", i.dataset.pm + "=" + i.value); rerun(); }));
     $$("[data-pmb]", tb).forEach(i => i.addEventListener("change", () => { S.opts.pm = { ...S.opts.pm, [i.dataset.pmb]: i.checked }; Audit.add("plan.pmedrive", i.dataset.pmb + "=" + i.checked); rerun(); }));
@@ -642,6 +777,13 @@
     $$("input[data-sc]", tb).forEach(i => i.addEventListener("change", () => { S.opts.siteCost = { ...S.opts.siteCost, [i.dataset.sc]: Math.max(0, +i.value || 0) }; rerun(); }));
     $$("input[data-cm]", tb).forEach(i => i.addEventListener("change", () => { S.opts.commercial = { ...(S.opts.commercial || E.DEFAULTS.commercial), [i.dataset.cm]: Math.max(0, +i.value || 0) }; rerun(); }));
     $("#objective").onchange = (e) => { S.planKey = e.target.value; Audit.add("plan.objective", e.target.value); drawPlan(true); renderInspector(); updateStatus(); };
+    $("#dmetric").onchange = (e) => { S.opts.metric = e.target.value; Audit.add("plan.distance", e.target.value); if (e.target.value === "street" && !(S.street && S.street.did === S.did && S.street.tau === S.opts.tauKm)) streetRoute(); else rerun(); };
+    if ($("#street-go")) $("#street-go").onclick = () => streetRoute(true);
+    $("#aspw").onchange = (e) => { S.opts.aspWeight = e.target.checked ? 1.5 : 1; Audit.add("plan.aspirational", S.opts.aspWeight); rerun(); };
+    const gcSave = () => { store.set("grid_cap_cfg", { policy: $("#gc-pol").value, upgradeLakhPerKva: Math.max(0, +$("#gc-cost").value || 0), radiusKm: Math.max(0.2, +$("#gc-rad").value || 1.5), unknown: $("#gc-unk").value }); rerun(); };
+    ["#gc-pol", "#gc-cost", "#gc-rad", "#gc-unk"].forEach(id => $(id).onchange = gcSave);
+    $("#gc-load").onclick = async () => { const f = await pickFile(".csv,text/csv"); if (!f) return; const r = MD.parseGridCapacity(f.text); if (!r.points.length) { toast(r.errors[0] || "No rows read"); return; } store.set("grid_cap", { points: r.points, name: f.name, at: new Date().toISOString() }); Audit.add("grid.capacity_loaded", `${f.name} · ${r.points.length} points`); toast(`${nIN(r.points.length)} capacity points loaded${r.errors.length ? `, ${r.errors.length} rows skipped` : ""}`); if (S.level === "district") drawDistrict(curState(), curDistrict()); else drawState(curState()); rerun(); };
+    if ($("#gc-clear")) $("#gc-clear").onclick = () => { store.set("grid_cap", null); clearLayers("gridcap"); rerun(); };
     $("#reset-opts").onclick = () => { S.opts = normOpts({ ...E.DEFAULTS, weights: { ...E.DEFAULTS.weights } }); rerun(); };
     $$("[data-plan]", tb).forEach(b => b.onclick = () => { S.planKey = b.dataset.plan; drawPlan(true); renderInspector(); });
     $$("[data-goto]", tb).forEach(b => b.onclick = () => { S.tab = b.dataset.goto; renderInspector(); });
@@ -786,7 +928,8 @@
         highway: { no: "", from: "", to: "", milestone: c.label }, confidence: E.confidenceFor(c, S.analysis.ctx).grade };
     });
   }
-  async function exportSNA() {
+  async function exportSNA(freightStations) {
+    if (!Array.isArray(freightStations)) freightStations = null;
     const m0 = store.get("sna_meta", { entity: "", nodal: "", mode: "CPO (to be selected)", stage: "Proposal" });
     const md = modal("PM E-DRIVE proposal (Annexures B, C, D)", `<p class="sub">Fills MHI's proposal formats (Operational Guidelines 26 Sep 2025) from the current plan. Upload on the PM E-DRIVE portal after replacing upstream estimates with DISCOM demand notes.</p>
       <div class="grid2"><label class="f">Name of entity (Ministry / State / UT / CPSE)<input id="sna-e" value="${esc(m0.entity || ("Government of " + INDIA.stateById.get(S.sid).name))}"></label>
@@ -798,7 +941,10 @@
       const meta = { entity: $("#sna-e").value.trim(), nodal: $("#sna-n").value.trim(), mode: $("#sna-m").value.trim(), stage: $("#sna-s").value };
       store.set("sna_meta", meta);
       const rec = scenarioRecord(), plan = S.analysis.plans[S.planKey];
-      const sheets = PM.proposalSheets(proposalSites(plan.selected), { ...meta, tauKm: S.opts.tauKm, scenario: rec.scenario_id, build: INDIA.version, region: regionName() });
+      const st = INDIA.stateById.get(S.sid).name, dn = S.did ? INDIA.districtById.get(S.did).name : "";
+      const fr = (freightStations || []).map((x, i) => ({ c: { id: `F${String(i + 1).padStart(3, "0")}`, lat: x.lat, lng: x.lng, label: x.name, pm: x.pm, raw: { gap: 0 }, score: null, site: { cat: x.cat, note: x.note } },
+        state: st, city: dn, location: x.name, highway: { no: "", from: "", to: "", milestone: `${x.name} (${x.lat.toFixed(4)}, ${x.lng.toFixed(4)})` }, confidence: "" }));
+      const sheets = PM.proposalSheets([...proposalSites(plan.selected), ...fr], { ...meta, tauKm: S.opts.tauKm, scenario: rec.scenario_id, build: INDIA.version, region: regionName() });
       const b64 = window.RGXlsx.toBase64(window.RGXlsx.build(sheets)), name = `PM-EDRIVE_proposal_${slug(regionName())}_${rec.scenario_id}.xlsx`;
       Audit.add("export.sna", `${regionName()} · ${plan.selected.length} sites · ${rec.scenario_id}`);
       if (DESK) { const r = await DESK.saveFile(name, b64, { base64: true }); if (r && r.ok) toast("Saved " + r.path); }
@@ -933,7 +1079,7 @@
       <button class="btn" id="croute" style="width:100%;justify-content:center">Check corridor</button>
       <div class="hdr"><span>Popular corridors</span></div>
       <div class="suggest" style="margin:0">${PRESETS.map(([a, b], i) => `<button class="btn sm ghost" data-pre="${i}">${a} → ${b}</button>`).join("")}</div>
-      <p class="sub">Routes on the Natural Earth highway graph (${nIN(ROADS.nodes.length)} nodes). Coarse: good for gap screening, not navigation.</p>`;
+`;
     sa.bind(); sb2.bind();
     if (C.from) $("#cf").value = C.from[0]; if (C.to) $("#ct").value = C.to[0];
     $("#crange").onchange = e => C.range = +e.target.value; $("#cres").onchange = e => C.reserve = +e.target.value; $("#cbuf").onchange = e => C.buffer = +e.target.value; $("#cdc2").onchange = e => C.dcOnly = e.target.checked;
@@ -996,15 +1142,9 @@
       ${g.feasible ? `<div class="hdr"><span>Suggested stops (furthest reachable each leg)</span></div><table class="t"><tbody>${g.plan.map((s, i) => { const p = S.route.idx.pts[s.i]; return `<tr class="click" data-ll="${p.lat},${p.lng}"><td>${i + 1}</td><td>km ${s.at.toFixed(0)}</td><td>${s.off.toFixed(1)} km off route</td><td>${p.dc ? "DC" : "AC/unknown"}${p.verified ? " · ≥2 src" : ""}</td></tr>`; }).join("") || `<tr><td>No stop needed in range.</td></tr>`}</tbody></table>`
         : `<div class="note warnnote">A gap of ${g.maxGap.toFixed(0)} km exceeds the usable ${g.usable.toFixed(0)} km. That stretch (red on the map) is a priority corridor for new DC chargers.</div>`}
       <div class="note">Gaps over 60% of usable range are pink, over 100% red. Stops are listed sites, not verified as working.</div>
-      <div class="hdr"><span>Heavy-vehicle plan: e-trucks and e-buses</span><span class="sub">PM E-DRIVE highway stations</span></div>
-      <p class="sub" style="margin:0 0 6px">Car chargers do not serve freight. This places highway EV PCS (1 × 240 kW + 2 × 60 kW CCS-II) so a heavy vehicle always reaches a heavy-duty charger, reusing existing ones and preferring Category B toll plazas and PSU outlets on the road.</p>
-      <div class="grid2"><label class="f">Heavy vehicle range<select id="fr-r">${[100, 150, 200, 250, 300].map(v => `<option value="${v}" ${v === (S.freightCfg || {}).range ? "selected" : v === 150 && !(S.freightCfg || {}).range ? "selected" : ""}>${v} km</option>`).join("")}</select></label>
-      <label class="f">Counts as heavy-duty<select id="fr-k">${[[120, "≥ 120 kW listed"], [240, "≥ 240 kW listed"]].map(([v, n]) => `<option value="${v}" ${v === ((S.freightCfg || {}).kw || 120) ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>
-      <button class="btn sm" id="fr-go" style="width:100%;justify-content:center">Plan heavy-vehicle stations</button>
-      <div id="fr-o">${S.freight && S.freight.key === freightKey() ? freightHTML(S.freight) : ""}</div>`;
+      <button class="btn sm ghost" id="to-freight" style="margin-top:8px">Plan e-truck charging on this route →</button>`;
     $$("[data-ll]", el).forEach(tr => tr.onclick = () => { const [a, b] = tr.dataset.ll.split(","); map.flyTo([+a, +b], 13); });
-    $("#fr-go", el).onclick = () => runFreight();
-    bindFreight(el);
+    $("#to-freight", el).onclick = () => { S.mode = "freight"; syncToolbar(); setURL(); render(); runFreight(); };
   }
   const freightKey = () => S.route && S.route.r ? `${S.route.from[0]}|${S.route.to[0]}|${S.route.g.total.toFixed(1)}|${JSON.stringify(S.freightCfg || {})}` : "";
   /** state ids the route passes through (sampled every ~10 km) */
@@ -1023,8 +1163,8 @@
   }
   async function runFreight() {
     const R = S.route; if (!R || !R.g) return;
-    S.freightCfg = { range: +$("#fr-r").value, kw: +$("#fr-k").value };
-    const o = $("#fr-o"); o.innerHTML = `<p class="sub">Loading chargers and sites along the route…</p>`;
+    S.freightCfg = { range: 150, kw: 120, ...(S.freightCfg || {}) };
+    const o = $("#fr-o") || { set innerHTML(v) { } }; o.innerHTML = `<p class="sub">Loading chargers and sites along the route…</p>`;
     const t0 = performance.now(), dense = R.g.dense;
     const sids = statesOnRoute(dense); await Promise.all(sids.map(loadState));
     const dIdx = new E.GridIndex(dense.map(p => ({ lat: p[1], lng: p[0] })), 0.05);
@@ -1038,7 +1178,8 @@
     const plan = PM.freightCorridorPlan({ total: R.g.total, hd, cands, rangeKm: S.freightCfg.range, reservePct: R.opts.reserve, pm: S.opts.pm });
     S.freight = { ...plan, key: freightKey(), hdCount: hd.length, siteCount: cands.filter(c => c.type !== "highway").length, ms: performance.now() - t0, from: R.from[0], to: R.to[0] };
     Audit.add("corridor.freight", `${R.from[0]} → ${R.to[0]} · ${plan.stations.length} stations`);
-    o.innerHTML = freightHTML(S.freight); bindFreight($("#insp-body")); drawFreight();
+    if (S.mode === "freight") { renderInspector(); updateStatus(); } else { o.innerHTML = freightHTML(S.freight); bindFreight($("#insp-body")); }
+    drawFreight();
   }
   function freightHTML(F) {
     const sm = F.summary;
@@ -1055,7 +1196,7 @@
   function drawFreight() {
     const F = S.freight; if (!F) return;
     F.used.forEach(h => L.marker([h.lat, h.lng], { icon: L.divIcon({ className: "", html: `<div class="charger-sq"></div>`, iconSize: [12, 12], iconAnchor: [6, 6] }) }).bindTooltip(`Existing heavy-duty: ${esc(h.name)} (${h.kw} kW) · km ${h.at.toFixed(0)}`, { className: "rg-tip" }).addTo(G.route));
-    F.stations.forEach((s0, i) => L.marker([s0.lat, s0.lng], { zIndexOffset: 1200, icon: L.divIcon({ className: "", html: `<div class="sel-pin pop" style="background:#1f6f4a">${i + 1}</div>`, iconSize: [24, 24], iconAnchor: [12, 12] }) }).bindTooltip(`New highway EV PCS ${i + 1} · km ${s0.at.toFixed(0)} · Category ${s0.pm.category}`, { className: "rg-tip" }).addTo(G.route));
+    F.stations.forEach((s0, i) => L.marker([s0.lat, s0.lng], { zIndexOffset: 1200, icon: L.divIcon({ className: "", html: `<div class="sel-pin pop frt-pin">F${i + 1}</div>`, iconSize: [24, 24], iconAnchor: [12, 12] }) }).bindTooltip(`New highway EV PCS ${i + 1} · km ${s0.at.toFixed(0)} · Category ${s0.pm.category}`, { className: "rg-tip" }).addTo(G.route));
   }
   async function exportFreight() {
     const F = S.freight; if (!F || !F.stations.length) return;
@@ -1071,16 +1212,130 @@
     else { const a = document.createElement("a"); a.href = "data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64," + b64; a.download = name; a.click(); }
   }
 
+  /* ------------------------------------------------------------------ freight mode (heavy vehicles on a corridor) */
+  const FREIGHT_PRESETS = [["Delhi", "Jaipur"], ["Delhi", "Mumbai"], ["Mumbai", "Pune"], ["Chennai", "Bengaluru"], ["Kolkata", "Dhanbad"], ["Ahmedabad", "Vadodara"], ["Hyderabad", "Nagpur"], ["Ludhiana", "Delhi"]];
+  function renderFreightNav(body) {
+    $("#nav-title").textContent = "Freight · e-trucks and e-buses";
+    const C = S.corridor, F = S.freightCfg = { range: 150, kw: 120, ...(S.freightCfg || {}) };
+    const sa = searchBox("cf", "From town…", x => { C.from = x.p; }, placeSource), sb2 = searchBox("ct", "To town…", x => { C.to = x.p; }, placeSource);
+    body.innerHTML = `<label class="f">From${sa.html}</label><label class="f">To${sb2.html}</label>
+      <div class="grid2"><label class="f">Truck range<select id="fr-r">${[100, 150, 200, 250, 300].map(v => `<option value="${v}" ${v === F.range ? "selected" : ""}>${v} km</option>`).join("")}</select></label>
+      <label class="f">Heavy-duty means<select id="fr-k">${[[120, "≥ 120 kW"], [240, "≥ 240 kW"]].map(([v, n]) => `<option value="${v}" ${v === F.kw ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>
+      <button class="btn" id="fr-go" style="width:100%;justify-content:center">Plan freight charging</button>
+      <div class="hdr"><span>Freight corridors</span></div>
+      <div class="suggest" style="margin:0">${FREIGHT_PRESETS.map(([a, b], i) => `<button class="btn sm ghost" data-fpre="${i}">${a} → ${b}</button>`).join("")}</div>`;
+    sa.bind(); sb2.bind();
+    if (C.from) $("#cf").value = C.from[0]; if (C.to) $("#ct").value = C.to[0];
+    $("#fr-r").onchange = e => F.range = +e.target.value; $("#fr-k").onchange = e => F.kw = +e.target.value;
+    const go = async () => { await runCorridor(); if (S.route && S.route.g) await runFreight(); };
+    $("#fr-go").onclick = go;
+    $$("[data-fpre]", body).forEach(b => b.onclick = () => { const [a, z] = FREIGHT_PRESETS[+b.dataset.fpre]; C.from = findPlace(a); C.to = findPlace(z); $("#cf").value = C.from?.[0] || a; $("#ct").value = C.to?.[0] || z; go(); });
+  }
+  function renderFreightInsp(el) {
+    $("#insp-title").textContent = "Freight plan";
+    if (!S.route) { el.innerHTML = `<div class="big-name">Where do e-trucks charge?</div><p>Pick two towns or a freight corridor. ReachGrid routes the highway, reuses heavy-duty chargers already on it, and places PM E-DRIVE highway stations so a truck never runs out of range.</p>`; return; }
+    if (S.route.error) { el.innerHTML = `<p>${esc(S.route.error)}</p>`; return; }
+    const { r, g, from, to } = S.route, F = S.freight && S.freight.key === freightKey() ? S.freight : null;
+    el.innerHTML = `<div class="big-name">${esc(from[0])} → ${esc(to[0])}</div><div class="sub">${g.total.toFixed(0)} km · ${esc(r.engine || "highway graph")} · truck range ${S.freightCfg.range} km</div>
+      <div id="fr-o">${F ? freightHTML(F) : `<p class="sub">Planning…</p>`}</div>`;
+    if (F) bindFreight(el);
+  }
+
+  /* ------------------------------------------------------------------ e-bus depots (PM-eBus Sewa) */
+  const busCfg = () => ({ ...MD.BUS_DEFAULTS, ...store.get("bus_cfg", {}) });
+  /** default fleet: e-buses registered on VAHAN since 2022 (minimum 20); the 2030 adoption-curve fleet is offered too */
+  function busFleetNow(did) { const st = statOf(did); return Math.max(20, Math.round(st && st.ev && st.ev.stock ? st.ev.stock.bus || 0 : 0)); }
+  function busFleet2030() {
+    try { const R = regionEV(); if (!R || !R.ev) return null; const F = PM.scurveForecast(R.ev, S.opts.scurve), r = F.rows[F.rows.length - 1]; return Math.max(20, Math.round(r.stock.bus)); } catch { return null; }
+  }
+  function busPlanFor(did) {
+    const d = curDistrict(); if (!d) return null;
+    const cfg = busCfg(), fleet = (store.get("bus_fleet", {})[did]) || busFleetNow(did);
+    const f = INDIA.pop2025 && S.opts.popYear !== 2011 && INDIA.pop2025[did] ? INDIA.pop2025[did][1] : 1;
+    const cells = f === 1 ? d.cells : d.cells.map(c => [c[0], c[1], c[2] * f]);
+    const P = MD.busDepotPlan({ cells, sites: d.sites || [], places: d.places, gridIdx: Rg.gridIndex(INDIA), fleet, cfg });
+    const gc = gridCapPoints(); if (gc.length) { const idx = new E.GridIndex(gc, 0.05); for (const dp of P.depots) { const n = idx.nearest(dp.lat, dp.lng, 3); dp.cap = n ? { kva: gc[n.i].kva, name: gc[n.i].name, ok: gc[n.i].kva >= dp.kva } : null; } }
+    return P;
+  }
+  function renderBusInsp(el) {
+    const name = INDIA.districtById.get(S.did).name;
+    $("#insp-title").textContent = `${name} · e-Bus depots`;
+    const P = S.bus = busPlanFor(S.did), c = P.cfg, T = P.totals;
+    el.innerHTML = `${aspBadge(S.did)}<div class="kpis">
+        <div class="kpi"><b>${nIN(P.fleet)}</b><span>e-buses</span></div><div class="kpi"><b>${T.depots}</b><span>depots</span></div><div class="kpi"><b>${nIN(T.chargers)}</b><span>${c.chargerKw} kW chargers</span></div>
+        <div class="kpi"><b>${T.mw.toFixed(1)} MW</b><span>connected load</span></div><div class="kpi"><b>${T.mwhDay.toFixed(0)} MWh</b><span>per night</span></div><div class="kpi"><b>${rupL(T.costLakh)}</b><span>estimated cost</span></div></div>
+      <div class="grid2" style="margin-top:8px">
+        <label class="f">Buses<input type="number" min="1" step="10" id="bus-fleet" value="${P.fleet}"></label>
+        <label class="f">Charger<select data-bus="chargerKw">${[60, 120, 240].map(v => `<option ${v === c.chargerKw ? "selected" : ""} value="${v}">${v} kW</option>`).join("")}</select></label>
+        <label class="f">Buses per depot<input type="number" min="10" step="10" data-bus="busesPerDepot" value="${c.busesPerDepot}"></label>
+        <label class="f">km per bus per day<input type="number" min="50" step="10" data-bus="kmPerDay" value="${c.kmPerDay}"></label></div>
+      <details><summary class="mono" style="cursor:pointer;font-size:11.5px">More assumptions</summary><div class="grid2">
+        <label class="f">kWh per km<input type="number" min="0.5" step="0.1" data-bus="kwhPerKm" value="${c.kwhPerKm}"></label>
+        <label class="f">Charging window (h)<input type="number" min="2" step="1" data-bus="windowH" value="${c.windowH}"></label>
+        <label class="f">Grid connection ₹ L / MW<input type="number" min="0" step="5" data-bus="upstreamLakhPerMW" value="${c.upstreamLakhPerMW}"></label>
+        <label class="f">Civil works ₹ L / depot<input type="number" min="0" step="5" data-bus="civilLakhPerDepot" value="${c.civilLakhPerDepot}"></label></div></details>
+      <div class="hdr"><span>Depots</span><span class="sub">${P.busesPerCharger} buses per charger overnight</span></div>
+      <table class="t"><thead><tr><th>#</th><th>Site</th><th class="n">Buses</th><th class="n">Chargers</th><th class="n">MW</th><th class="n">Grid</th></tr></thead><tbody>${P.depots.map((d, i) => `<tr class="click" data-ll="${d.lat},${d.lng}"><td>B${i + 1}</td><td>${esc(d.name)}</td><td class="n">${d.buses}</td><td class="n">${d.chargers}</td><td class="n">${d.mw.toFixed(1)}</td><td class="n">${d.cap ? (d.cap.ok ? `<span style="color:var(--good)">ok</span>` : `<span style="color:var(--bad)">short</span>`) : d.gridKm != null ? d.gridKm.toFixed(1) + " km" : "—"}</td></tr>`).join("")}</tbody></table>
+      <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap"><button class="btn sm" id="bus-csv">Depot list (CSV)</button>${(() => { const f30 = busFleet2030(), now = busFleetNow(S.did); return `<button class="btn sm ghost" data-fleet="${now}">Today: ${nIN(now)} buses</button>${f30 && f30 !== now ? `<button class="btn sm ghost" data-fleet="${f30}">2030 forecast: ${nIN(f30)}</button>` : ""}`; })()}</div>
+      <div class="note">Depot charging under PM-eBus Sewa is funded per sanction as behind-the-meter infrastructure, so no PM E-DRIVE subsidy is applied. Default fleet: e-buses registered in ${esc(name)} on VAHAN since 2022 (minimum 20). Costs are estimates; replace the grid figure with the DISCOM's.</div>`;
+    $("#bus-fleet", el).onchange = (e) => { const m = store.get("bus_fleet", {}); m[S.did] = Math.max(1, +e.target.value || 1); store.set("bus_fleet", m); renderBusInsp(el); drawModeLayers(); };
+    $$("[data-fleet]", el).forEach(b => b.onclick = () => { const m = store.get("bus_fleet", {}); m[S.did] = +b.dataset.fleet; store.set("bus_fleet", m); renderBusInsp(el); updateStatus(); });
+    $$("[data-bus]", el).forEach(i => i.onchange = () => { store.set("bus_cfg", { ...store.get("bus_cfg", {}), [i.dataset.bus]: Math.max(0, +i.value || 0) }); renderBusInsp(el); drawModeLayers(); });
+    $$("[data-ll]", el).forEach(tr => tr.onclick = () => { const [a, b] = tr.dataset.ll.split(","); map.flyTo([+a, +b], 13); });
+    $("#bus-csv", el).onclick = () => download(`ebus-depots_${slug(name)}.csv`, ["depot,name,lat,lng,buses,chargers,charger_kw,mw,mwh_per_night,cost_lakh,nearest_substation_km", ...P.depots.map((d, i) => [`B${i + 1}`, d.name, d.lat.toFixed(5), d.lng.toFixed(5), d.buses, d.chargers, c.chargerKw, d.mw.toFixed(2), d.mwhDay.toFixed(1), d.costLakh.toFixed(1), d.gridKm != null ? d.gridKm.toFixed(1) : ""].map(csvCell).join(","))].join("\n"), "text/csv");
+    drawModeLayers();
+  }
+
+  /* ------------------------------------------------------------------ district freight (highways inside a district) */
+  function districtFreight() {
+    const d = curDistrict(), sd = curState(); if (!d || !S.analysis) return null;
+    const hd = []; for (const o of sd.districts) for (const x of o.chargers) if ((x[4] || 0) >= 120) hd.push({ lat: x[0], lng: x[1], kw: x[4], name: x[2] });
+    return MD.districtFreightPlan({ roads: S.analysis.ctx.roads, geoms: [d.geom], hd, sites: d.sites || [], rangeKm: (S.freightCfg || {}).range || 150, pm: S.opts.pm });
+  }
+
+  /* ------------------------------------------------------------------ all three together */
+  function renderAllInsp(el) {
+    const name = INDIA.districtById.get(S.did).name;
+    $("#insp-title").textContent = `${name} · Public + e-Bus + Freight`;
+    if (!S.analysis || !S.analysis.plans) { el.innerHTML = `<p class="sub">Planning ${esc(name)}…</p>`; setTimeout(() => { runAnalysis(); drawPlan(false); renderInspector(); updateStatus(); }, 30); return; }
+    const plan = S.analysis.plans[S.planKey] || S.analysis.plans.greedy, B = S.bus = busPlanFor(S.did), Fr = S.dfreight = districtFreight();
+    const pmw = (c) => c.arch ? PM.ratingKw(c.arch) / 1000 : 0.06;
+    const pub = { sites: plan.selected.length, guns: plan.selected.reduce((a, c) => a + (c.pm ? c.pm.chargers.reduce((x, l) => x + l.n, 0) : 1), 0), mw: plan.selected.reduce((a, c) => a + pmw(c), 0), cost: plan.selected.reduce((a, c) => a + (c.pm ? c.pm.total : c.cost), 0), sub: plan.selected.reduce((a, c) => a + (c.pm ? c.pm.subsidy : 0), 0) };
+    const bus = { sites: B.totals.depots, guns: B.totals.chargers, mw: B.totals.mw, cost: B.totals.costLakh, sub: null };
+    const fr = { sites: Fr.stations.length, guns: Fr.stations.length * 3, mw: Fr.stations.reduce((a, s) => a + PM.ratingKw("highway") / 1000, 0), cost: Fr.summary.total, sub: Fr.summary.subsidy };
+    const tot = { sites: pub.sites + bus.sites + fr.sites, guns: pub.guns + bus.guns + fr.guns, mw: pub.mw + bus.mw + fr.mw, cost: pub.cost + bus.cost + fr.cost, sub: pub.sub + fr.sub };
+    const row = (n, x, b) => `<tr${b ? ' style="font-weight:600"' : ""}><td>${n}</td><td class="n">${x.sites}</td><td class="n">${x.guns}</td><td class="n">${x.mw.toFixed(1)}</td><td class="n">${rupL(x.cost)}</td><td class="n">${x.sub == null ? "per sanction" : rupL(x.sub)}</td></tr>`;
+    el.innerHTML = `${aspBadge(S.did)}<table class="t"><thead><tr><th></th><th class="n">Sites</th><th class="n">Guns</th><th class="n">MW</th><th class="n">Cost</th><th class="n">Subsidy</th></tr></thead><tbody>
+        ${row(`<span class="sw-dot pub"></span>Public (${esc(plan.name.split(" (")[0])})`, pub)}${row('<span class="sw-dot bus"></span>e-Bus depots', bus)}${row('<span class="sw-dot frt"></span>Freight (highways)', fr)}${row("Total", tot, true)}</tbody></table>
+      <p class="sub">Public: ${pct(plan.metrics.coverage)} within ${S.opts.tauKm} km for ${rupL(plan.metrics.cost)}. e-Bus: ${nIN(B.fleet)} buses. Freight: ${Fr.highwayKm} km of highway, ${Fr.used.length} heavy-duty chargers reused${Fr.uncoveredKm ? `, ${Fr.uncoveredKm} km still uncovered` : ""}.</p>
+      ${gridSummaryHTML(tot.mw)}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${S.opts.pm.enabled ? `<button class="btn sm" id="all-sna">Annexures B/C/D (public + freight)</button>` : ""}<button class="btn sm ghost" id="all-bus">Depot list (CSV)</button>
+        <button class="btn sm ghost" data-mode="atlas">Edit public plan</button><button class="btn sm ghost" data-mode="bus">Edit depots</button></div>`;
+    if ($("#all-sna", el)) $("#all-sna", el).onclick = () => exportSNA(Fr.stations);
+    $("#all-bus", el).onclick = () => { S.mode = "bus"; render(); $("#bus-csv") && $("#bus-csv").click(); S.mode = "all"; render(); };
+    $$("[data-mode]", el).forEach(b => b.onclick = () => setMode(b.dataset.mode));
+    drawModeLayers();
+  }
+  /** depots (blue) and district freight stations (green) on the map, in e-Bus and All modes */
+  function drawModeLayers() {
+    clearLayers("modes");
+    if (S.level !== "district") return;
+    if ((S.mode === "bus" || S.mode === "all") && S.bus) S.bus.depots.forEach((d, i) => L.marker([d.lat, d.lng], { zIndexOffset: 1100, icon: L.divIcon({ className: "", html: `<div class="sel-pin bus-pin">B${i + 1}</div>`, iconSize: [28, 24], iconAnchor: [14, 12] }) }).bindTooltip(`Depot B${i + 1} · ${esc(d.name)}<br>${d.buses} buses · ${d.chargers} chargers · ${d.mw.toFixed(1)} MW`, { className: "rg-tip" }).addTo(G.modes));
+    if (S.mode === "all" && S.dfreight) S.dfreight.stations.forEach((s0, i) => L.marker([s0.lat, s0.lng], { zIndexOffset: 1100, icon: L.divIcon({ className: "", html: `<div class="sel-pin frt-pin">F${i + 1}</div>`, iconSize: [28, 24], iconAnchor: [14, 12] }) }).bindTooltip(`Freight station F${i + 1} · ${esc(s0.name)} · Category ${s0.pm.category}`, { className: "rg-tip" }).addTo(G.modes));
+  }
+
   /* ------------------------------------------------------------------ legend */
   function renderLegend() {
     const el = $("#legend-body");
     if (S.level === "india" || S.level === "state") {
-      if (S.mode === "corridor") { el.innerHTML = `<div class="lgrow"><span class="sw" style="background:#1b1b1d"></span>Route</div><div class="lgrow"><span class="sw" style="background:#e44fbf"></span>Gap > 60% of range</div><div class="lgrow"><span class="sw" style="background:#b11a52"></span>Gap > usable range</div><div class="lgrow"><span class="sw sq"></span>Charger near route</div><div class="lgrow"><span class="sw sel"></span>Suggested stop</div>`; return; }
+      if (S.mode === "freight") { el.innerHTML = `<div class="lgrow"><span class="sw" style="background:#1b1b1d"></span>Route</div><div class="lgrow"><span class="sw sq"></span>Existing heavy-duty charger</div><div class="lgrow"><span class="sw frt-sw"></span>New highway EV PCS</div>`; return; }
+      if (isRoute()) { el.innerHTML = `<div class="lgrow"><span class="sw" style="background:#1b1b1d"></span>Route</div><div class="lgrow"><span class="sw" style="background:#e44fbf"></span>Gap > 60% of range</div><div class="lgrow"><span class="sw" style="background:#b11a52"></span>Gap > usable range</div><div class="lgrow"><span class="sw sq"></span>Charger near route</div><div class="lgrow"><span class="sw sel"></span>Suggested stop</div>`; return; }
       const m = METRICS[S.metric], feats = S.level === "india" ? (S.unit === "states" ? INDIA.states : INDIA.districts) : curState().districts.map(d => ({ stats: statOf(d.id) }));
       const br = breaks(feats.map(f => m.get(f.stats)));
       const pal = m.worse === "high" ? PAL : [...PAL].reverse();
       el.innerHTML = `<b style="font-size:11.5px">${esc(m.label)}</b><div class="legend-scale">${pal.map(c => `<i style="background:${c}"></i>`).join("")}</div><div class="legend-labels"><span>${m.fmt(Math.min(...feats.map(f => m.get(f.stats)).filter(v => v != null)))}</span><span>${br.length ? m.fmt(br[2]) : ""}</span><span>${m.fmt(Math.max(...feats.map(f => m.get(f.stats)).filter(v => v != null)))}</span></div><div class="sub" style="margin-top:4px">Darker = needs attention. Quantile classes.</div>
-        <div class="layers">${S.level === "india" ? `<label><input type="checkbox" data-l="chargersIndia" ${S.layers.chargersIndia ? "checked" : ""}> all ${nIN(INDIA.totals.chargers)} chargers</label>` : `<label><input type="checkbox" data-l="chargers" ${S.layers.chargers ? "checked" : ""}> chargers</label><label><input type="checkbox" data-l="roads" ${S.layers.roads ? "checked" : ""}> highways</label><label><input type="checkbox" data-l="stateTiles" ${S.layers.stateTiles ? "checked" : ""}> street map</label>`}</div>`;
+        <div class="lgrow"><span class="sw asp-sw"></span>Aspirational district</div>
+        <div class="layers">${S.level === "india" ? `<label><input type="checkbox" data-l="chargersIndia" ${S.layers.chargersIndia ? "checked" : ""}> all ${nIN(INDIA.totals.chargers)} chargers</label>` : `<label><input type="checkbox" data-l="chargers" ${S.layers.chargers ? "checked" : ""}> chargers</label><label><input type="checkbox" data-l="roads" ${S.layers.roads ? "checked" : ""}> highways</label><label><input type="checkbox" data-l="stateTiles" ${S.layers.stateTiles ? "checked" : ""}> street map</label>`}<label><input type="checkbox" data-l="asp" ${S.layers.asp !== false ? "checked" : ""}> aspirational</label></div>`;
     } else {
       const t = S.opts.tauKm;
       el.innerHTML = `${Object.entries(TIER_LABEL).map(([k, n]) => `<div class="lgrow"><span class="charger-sq t-${k}" style="flex:none"></span>${n}</div>`).join("")}
@@ -1088,7 +1343,9 @@
         <div class="lgrow"><span class="sw" style="background:#fff"></span>Demand within ${t} km</div>
         <div class="lgrow"><span class="sw" style="background:${PAL[2]}"></span>${t}–${1.5 * t} km</div><div class="lgrow"><span class="sw" style="background:${PAL[4]}"></span>${2 * t}–${3 * t} km</div><div class="lgrow"><span class="sw" style="background:${PAL[5]}"></span>&gt; ${3 * t} km</div>
         <div class="lgrow"><span class="sw newcov"></span>Newly covered by plan</div><div class="lgrow"><span class="sw sel"></span>Proposed site (rank)</div>
-        <div class="layers">${[["tiles", "street map"], ["cells", "demand cells"], ["chargers", "chargers"], ["places", "towns"], ["roads", "highways"], ["grid", "grid proxy"], ["cands", "all candidates"], ["sites", "plan sites"]].map(([k, n]) => `<label><input type="checkbox" data-l="${k}" ${S.layers[k] ? "checked" : ""}> ${n}</label>`).join("")}</div>`;
+        ${S.mode === "bus" || S.mode === "all" ? `<div class="lgrow"><span class="sw bus-sw"></span>e-Bus depot</div>` : ""}${S.mode === "all" ? `<div class="lgrow"><span class="sw frt-sw"></span>Freight station</div>` : ""}
+        ${gridCapPoints().length ? `<div class="lgrow"><span class="grid-dot" style="background:#2f7d5b"></span>DISCOM spare ≥ 200 kVA · <span class="grid-dot" style="background:#d99a00;margin-left:4px"></span>60–200 · <span class="grid-dot" style="background:#b11a52;margin-left:4px"></span>&lt; 60</div>` : ""}
+        <div class="layers">${[["tiles", "street map"], ["cells", "demand cells"], ["chargers", "chargers"], ["places", "towns"], ["roads", "highways"], ["grid", "grid proxy"], ["cands", "all candidates"], ["sites", "plan sites"]].map(([k, n]) => `<label><input type="checkbox" data-l="${k}" ${S.layers[k] ? "checked" : ""}> ${n}</label>`).join("")}${gridCapPoints().length ? `<label><input type="checkbox" data-l="gridcap" ${S.layers.gridcap !== false ? "checked" : ""}> DISCOM capacity</label>` : ""}</div>`;
     }
     $$("[data-l]", el).forEach(i => i.onchange = () => {
       S.layers[i.dataset.l] = i.checked;
@@ -1111,7 +1368,9 @@
     const st = S.did ? statOf(S.did) : S.sid ? INDIA.stateById.get(S.sid).stats : INDIA.totals;
     sc.innerHTML = `<b>${esc(scopeName())}</b> · ${people(st.pop)} people · ${nIN(st.chargers)} chargers`;
     const A = S.analysis;
-    mt.innerHTML = S.mode === "corridor" ? (S.route && S.route.g ? `corridor <b>${S.route.g.total.toFixed(0)} km</b> · longest gap <b>${S.route.g.maxGap.toFixed(0)} km</b>` : "corridor mode")
+    mt.innerHTML = S.mode === "freight" ? (S.freight ? `freight <b>${S.freight.stations.length}</b> new stations · <b>${S.freight.used.length}</b> heavy-duty reused` : "freight mode")
+      : S.mode === "bus" && S.bus && S.level === "district" ? `e-bus <b>${S.bus.totals.depots}</b> depots · <b>${S.bus.totals.chargers}</b> chargers · <b>${S.bus.totals.mw.toFixed(1)} MW</b>`
+      : isRoute() ? (S.route && S.route.g ? `corridor <b>${S.route.g.total.toFixed(0)} km</b> · longest gap <b>${S.route.g.maxGap.toFixed(0)} km</b>` : "corridor mode")
       : A && S.level !== "india" ? `τ ${S.opts.tauKm} km · baseline <b>${pct(A.ctx.base.coverage)}</b> → plan <b>${pct(A.plans[S.planKey].metrics.coverage)}</b> · ${A.ms.toFixed(0)} ms`
       : `within 10 km <b>${pct(st.coverage["10"], 0)}</b> · mean <b>${km(st.mean_dist)}</b>`;
   }
@@ -1126,8 +1385,7 @@
   function enterApp(mode, fromBoot) {
     document.body.classList.add("app-mode");
     map.invalidateSize({ pan: false });
-    if (mode === "corridor" && S.mode !== "corridor") { S.mode = "corridor"; if (!fromBoot) goIndia(); }
-    else if (mode === "atlas" && S.mode === "corridor") { S.mode = "atlas"; S.route = null; clearLayers("route"); if (!fromBoot) goIndia(); }
+    if (mode && mode !== S.mode) { const wasRoute = isRoute(); S.mode = mode; if (wasRoute || isRoute()) { S.route = null; clearLayers("route"); if (!fromBoot) goIndia(); } }
     setTimeout(() => { map.invalidateSize(); if (!fromBoot && S.level === "india") map.fitBounds([[6.5, 68], [35.7, 97.4]]); }, 30);
     setURL();
   }
@@ -1136,8 +1394,7 @@
     $("#ab-left").setAttribute("aria-pressed", !document.body.classList.contains("no-left"));
     $("#ab-right").setAttribute("aria-pressed", !document.body.classList.contains("no-right"));
     $("#ab-ask").setAttribute("aria-pressed", !document.body.classList.contains("no-ask"));
-    $("#ab-atlas").setAttribute("aria-pressed", S.mode !== "corridor");
-    $("#ab-corr").setAttribute("aria-pressed", S.mode === "corridor");
+    [["#ab-atlas", "atlas"], ["#ab-bus", "bus"], ["#ab-freight", "freight"], ["#ab-all", "all"], ["#ab-corr", "corridor"]].forEach(([id, m]) => { const b = $(id); if (b) b.setAttribute("aria-pressed", S.mode === m); });
     $("#ab-fs").textContent = document.fullscreenElement ? "🗗" : "⛶";
   }
   function toggleFullscreen() {
@@ -1146,10 +1403,16 @@
   }
   function setMode(m) {
     if (m === S.mode) return;
-    S.mode = m;
-    if (m === "atlas") { S.route = null; clearLayers("route"); }
-    if (m === "corridor" && document.body.classList.contains("no-left")) setPanel("no-left", true);
-    goIndia();
+    const wasRoute = isRoute();
+    S.mode = m; Audit.add("mode", m);
+    if (!isRoute()) { S.route = null; S.freight = null; clearLayers("route"); }
+    if (m === "bus" && S.metric === "gap10") S.metric = "ebus"; else if (m !== "bus" && S.metric === "ebus") S.metric = "gap10";
+    if (isRoute() && document.body.classList.contains("no-left")) setPanel("no-left", true);
+    // route modes start from India; region modes keep the place you are looking at
+    if (isRoute() || wasRoute || S.level === "india") return goIndia();
+    if (S.level === "state") { drawState(curState()); render(); }
+    else { drawDistrict(curState(), curDistrict()); drawPlan(false); render(); }
+    syncToolbar(); updateStatus(); setURL();
   }
   function initWorkspace() {
     const b = document.body;
@@ -1170,8 +1433,7 @@
     $("#ab-right").onclick = () => setPanel("no-right", b.classList.contains("no-right"));
     $("#ab-ask").onclick = () => setPanel("no-ask", b.classList.contains("no-ask"));
     $("#ab-fs").onclick = toggleFullscreen;
-    $("#ab-atlas").onclick = () => setMode("atlas");
-    $("#ab-corr").onclick = () => setMode("corridor");
+    [["#ab-atlas", "atlas"], ["#ab-bus", "bus"], ["#ab-freight", "freight"], ["#ab-all", "all"], ["#ab-corr", "corridor"]].forEach(([id, m]) => { if ($(id)) $(id).onclick = () => setMode(m); });
     $("#ab-theme").onclick = () => $("#theme-toggle").click();
     $("#ab-help").onclick = () => { $("#help").hidden = !$("#help").hidden; };
     $("#help-x").onclick = () => { $("#help").hidden = true; };
@@ -1205,16 +1467,16 @@
       else if (k === "]") $("#ab-right").click();
       else if (k === "a" || k === "A") $("#ab-ask").click();
       else if (k === "l" || k === "L") setPanel("no-legend", b.classList.contains("no-legend"));
-      else if (k === "c" || k === "C") setMode(S.mode === "corridor" ? "atlas" : "corridor");
+      else if (k === "c" || k === "C") setMode(isRoute() ? "atlas" : "corridor");
       else if (k === "?") $("#ab-help").click();
       else if (k === "Escape") {
         if (!$("#help").hidden) $("#help").hidden = true;
         else if (map._popup && map.hasLayer(map._popup)) map.closePopup();
         else if (S.selCand) { S.selCand = null; renderInspector(); drawPlan(false); }
         else if (S.level === "district") goState(S.sid);
-        else if (S.level === "state" || S.mode === "corridor") { S.mode = "atlas"; S.route = null; clearLayers("route"); goIndia(); }
+        else if (S.level === "state" || isRoute()) { S.mode = "atlas"; S.route = null; clearLayers("route"); goIndia(); }
       }
-      else if (/^[1-9]$/.test(k) && S.level !== "india" && S.mode !== "corridor") { S.tab = ["overview", "plan", "forecast", "compare", "validate", "evidence", "portfolio", "chargers", "ledger"][+k - 1]; renderInspector(); }
+      else if (/^[1-9]$/.test(k) && S.level !== "india" && !isRoute()) { S.tab = ["overview", "plan", "forecast", "compare", "validate", "evidence", "portfolio", "chargers", "ledger"][+k - 1]; renderInspector(); }
     });
     map.on("mousemove", e => { $("#sb-cursor").textContent = `${e.latlng.lat.toFixed(4)}°N ${e.latlng.lng.toFixed(4)}°E · z${map.getZoom().toFixed(1)}`; });
     initFloating(); initRole(); initPick(); initDocsMenu(); registerAPI();
@@ -1433,7 +1695,7 @@
     const local = localAnswer(q);
     if (!agentOn || !DESK || !DESK.groqChat) { say("bot", local || (DESK ? "I can answer: worst/best access, where to build next, compare A and B, operators, tariffs, data reliability, and “X to Y by EV”. Add a Groq API key below and I can operate the workspace for you." : "Open the ReachGrid desktop app for the AI agent."), "built-in · from bundled data"); return; }
     const tools = AGENT_TOOLS.map(([n, d, props, req]) => ({ type: "function", function: { name: n, description: d, parameters: { type: "object", properties: props, required: req } } }));
-    chat.push({ role: "user", content: `${q}\n\n(Workspace now: ${scopeName()}, level ${S.level}${S.mode === "corridor" ? ", corridor mode" : ""}.)` });
+    chat.push({ role: "user", content: `${q}\n\n(Workspace now: ${scopeName()}, level ${S.level}${isRoute() ? ", corridor mode" : ""}.)` });
     const m = say("bot", "…", "agent · Groq gpt-oss-120b"), steps = [];
     const show = (t) => { m.firstChild.textContent = t; $("#chatlog").scrollTop = 1e9; };
     try {
@@ -2163,6 +2425,12 @@
     ["New in Round 2: native Windows app", "One-click installer, offline maps and data, auto-update, PDF exports, local API; tested on Windows in CI", "Website → Download"],
     ["New in Round 2: AI planning agent", "Groq · gpt-oss-120b with tool calling operates the workspace: opens regions, sets budgets, runs PM E-DRIVE plans, plans freight corridors; every number comes from the app's own tools", "Assistant"],
     ["New in Round 2: team server and in-app rebuild", "Share one workspace on the office network with enforced roles; rebuild chargers, VAHAN and OSM layers inside the app", "Settings → Team · Data"],
+    ["New in 1.2: planning modes", "Public charging, e-Bus depots (PM-eBus Sewa), Freight (e-trucks on a corridor) and All three for one district, with Trip check kept for cars", "Top bar"],
+    ["New in 1.2: aspirational districts", "NITI Aayog's 112 aspirational districts outlined in yellow, tagged in every list, and an optional priority weight in the optimiser", "Map · Plan → More options"],
+    ["New in 1.2: DISCOM grid capacity", "Upload feeder / transformer spare kVA; sites the grid cannot take are excluded or charged the upgrade, and sites on one feeder share its capacity", "Plan → Grid capacity"],
+    ["New in 1.2: bankable sites", "Coverage plan where every station pays back for an operator within N years after subsidy, with sales capped at the station's capacity", "Plan → Objective"],
+    ["New in 1.2: 2025 population", "WorldPop 2025 district totals merged with Census 2011 cells and attributes; switch back to 2011 any time", "Overview · Plan → More options"],
+    ["New in 1.2: street-level routing for cities", "Demand cells and the strongest sites routed on the OSRM street network, cached on disk; an agency can use its own OSRM server", "Plan → More options → Distance"],
   ];
   function openChangelog() {
     modal("Round 1 → Round 2: how the build evolved", `<p class="sub" style="margin-top:0">Each Round 1 roadmap item and what was built, with where to find it.</p><table class="t"><thead><tr><th>Round 1 plan / new requirement</th><th>Built</th><th>Where</th></tr></thead><tbody>${CHANGELOG.map(([a, b, c]) => `<tr><td><b>${esc(a)}</b></td><td>${esc(b)}</td><td class="sub">${esc(c)}</td></tr>`).join("")}</tbody></table>`, { wide: true });
@@ -2430,11 +2698,19 @@
           ok("AI agent tools operate the workspace", g.opened === "Nashik" && p.budget_lakh === 1000 && p.sites > 0 && p.pm_edrive && st.pm_edrive && st.queue, `${p.sites} sites · subsidy ${p.pm_edrive && p.pm_edrive.subsidy_lakh} · groq key ${gs.configured ? "set" : "not set"}`);
           S.opts.budgetLakh = 250; }
         // freight corridor planner (NH-48 Delhi → Jaipur)
-        S.mode = "corridor"; S.corridor.from = findPlace("Delhi"); S.corridor.to = findPlace("Jaipur"); await goIndia(); await runCorridor();
-        if (S.route && S.route.g) { renderInspector(); await new Promise(r => setTimeout(r, 100)); await runFreight(); }
+        S.mode = "freight"; S.corridor.from = findPlace("Delhi"); S.corridor.to = findPlace("Jaipur"); await goIndia(); await runCorridor();
+        if (S.route && S.route.g) await runFreight();
         const F = S.freight;
         ok("freight corridor plan (heavy vehicles)", F && F.feasible && F.stations.every(x => x.pm.arch === "highway") && F.hdCount >= 0, F && `${F.stations.length} new · ${F.used.length} existing used · ${F.hdCount} heavy-duty on route`);
         S.mode = "atlas"; S.route = null; S.freight = null;
+        // e-bus depots and the combined plan on one district
+        await goDistrict("maharashtra.pune"); S.mode = "bus"; renderInspector();
+        ok("e-bus depot plan", S.bus && S.bus.depots.length >= 1 && S.bus.totals.chargers > 0 && S.bus.depots.every(d => d.buses <= S.bus.cfg.busesPerDepot), S.bus && `${S.bus.fleet} buses · ${S.bus.totals.depots} depots · ${S.bus.totals.chargers} chargers · ${S.bus.totals.mw.toFixed(1)} MW`);
+        S.mode = "all"; S.analysis = null; renderInspector(); await new Promise(r => setTimeout(r, 300));
+        ok("combined plan: public + e-bus + freight", S.analysis && S.bus && S.dfreight && $("#all-bus"), S.dfreight && `${S.dfreight.highwayKm} km highway · ${S.dfreight.stations.length} freight stations`);
+        ok("aspirational districts loaded", INDIA.aspirational && INDIA.aspirational.size === 112 && isAsp("chhattisgarh.bastar"), INDIA.aspirational && INDIA.aspirational.size);
+        ok("2025 population merged with Census 2011", INDIA.pop2025 && INDIA.pop2025["maharashtra.pune"] && INDIA.pop2025["maharashtra.pune"][0] > statOf("maharashtra.pune").pop, INDIA.pop2025 && people(INDIA.pop2025["maharashtra.pune"][0]));
+        S.mode = "atlas";
         await goDistrict("jharkhand.east-singhbhum");
       }
       const ev0 = Evidence.all(); const wrote = store.set("evidence", [...ev0, { lat: "22.8", lng: "86.2", name: "smoke", status: "ok" }]); const back = Evidence.all();

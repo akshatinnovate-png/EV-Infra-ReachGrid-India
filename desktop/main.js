@@ -114,15 +114,17 @@ function buildMenu() {
 
 /* ---------------- app updates (GitHub Releases) ---------------- */
 let updater = null;
+const SIGNED = (() => { try { return require("./package.json").rgSigned === true; } catch { return false; } })();
 function checkAppUpdate(manual) {
   if (!app.isPackaged) { if (manual) dialog.showMessageBox({ message: "Updates are checked in the installed app only." }); return; }
   try {
     updater = updater || require("electron-updater").autoUpdater;
     updater.autoDownload = true;
     updater.autoInstallOnAppQuit = true;
-    // The installer is not yet code-signed, so a publisher-signature check would always reject updates. Integrity
-    // is still enforced: electron-updater checks the download's SHA-512 against latest.yml fetched over HTTPS.
-    updater.verifyUpdateCodeSignature = async () => null;
+    // Unsigned builds skip the publisher-signature check (it would always reject); integrity is still enforced:
+    // electron-updater checks the download's SHA-512 against latest.yml fetched over HTTPS. Signed builds
+    // (rgSigned, set by CI when a certificate is configured) keep electron-updater's publisher check.
+    if (!SIGNED) updater.verifyUpdateCodeSignature = async () => null;
     updater.removeAllListeners();
     const RELEASES = "https://github.com/akshatinnovate-png/EV-Infra-ReachGrid-India/releases/latest";
     updater.on("update-available", (i) => { log(`update ${i.version} available`); notify("Update available", `ReachGrid ${i.version} is downloading. Progress shows on the taskbar icon.`); });

@@ -8,6 +8,7 @@
   const E = isNode ? require("./engine.js") : root.RGEngine;
   const A = () => (isNode ? require("./advanced.js") : root.RGAdvanced);
   const PM = () => (isNode ? require("./pmedrive.js") : root.RGPMEDrive);
+  const MD = () => (isNode ? require("./modes.js") : root.RGModes);
   const idxCache = new Map();
 
   /** national charger points from india.charger_index (lat*1e4, lng*1e4, flags) + optional extra (built) sites */
@@ -45,20 +46,26 @@
   }
 
   function buildContext({ india, stateData, roads, districtIds, opts, extraChargers, chargerIdx, evByDistrict, graph }) {
+    // 2025 population: census 2011 cells scaled by each district's WorldPop 2025 / Census 2011 factor (india.pop2025)
+    const g = isNode ? global : root;
+    const pop25 = opts.popYear === 2011 ? null : india.pop2025 || (g.RG_POP2025 && g.RG_POP2025.districts) || null;
+    if (!india.aspirational && g.RG_ASPIRATIONAL) india.aspirational = new Set(g.RG_ASPIRATIONAL.ids);
+    const asp = india.aspirational || null, aspW = opts.aspWeight > 1 && asp ? opts.aspWeight : 1;
     const ds = regionDistricts(stateData, districtIds);
     const statById = new Map(india.districts.map(d => [d.id, d.stats]));
-    const cells = [], vehicleRate = [], places = [], geoms = [], cellDistrict = [], sites = [], mix = {};
+    const cells = [], vehicleRate = [], places = [], geoms = [], cellDistrict = [], sites = [], mix = {}, prio = [];
     let observed = 0, popTot = 0, evUploaded = 0, evVahan = 0;
     for (const d of ds) {
       const st = statById.get(d.id);
+      const f = pop25 && pop25[d.id] ? pop25[d.id][1] : 1, pAsp = asp && asp.has(d.id) ? aspW : 1;
       let vr = st && st.pop ? st.vehicle_idx / st.pop : 0;
       // default pressure: registered EVs (VAHAN, RTO-level, 2022 onward) per person; Census vehicle ownership if absent
       const ev = st && st.ev && st.ev.stock;
-      if (ev && ev.ev > 0 && st.pop && opts.pressureSource !== "census") { vr = ev.ev / st.pop; evVahan++; }
-      if (evByDistrict && evByDistrict[d.id] != null && st && st.pop) { vr = evByDistrict[d.id] / st.pop; evUploaded++; }
+      if (ev && ev.ev > 0 && st.pop && opts.pressureSource !== "census") { vr = ev.ev / (st.pop * f); evVahan++; }
+      if (evByDistrict && evByDistrict[d.id] != null && st && st.pop) { vr = evByDistrict[d.id] / (st.pop * f); evUploaded++; }
       mix[d.id] = ev && ev.ev > 0 ? { e2w: ev.e2w / ev.ev, e3w: ev.e3w / ev.ev, e4w: ev.e4w / ev.ev, bus: ev.bus / ev.ev, stock: ev, pop: st.pop } : null;
       for (const x of d.sites || []) sites.push(x);
-      for (const c of d.cells) { cells.push(c); vehicleRate.push(vr); cellDistrict.push(d.id); }
+      for (const c of d.cells) { cells.push(f === 1 ? c : [c[0], c[1], c[2] * f]); vehicleRate.push(vr); cellDistrict.push(d.id); prio.push(pAsp); }
       for (const p of d.places) places.push(p);
       geoms.push(d.geom);
       if (st) { popTot += st.pop; if (st.census_flag === "observed") observed += st.pop; }
@@ -71,6 +78,7 @@
     const base = metric === "network" ? A().networkBaseline(cells, idx, graph, opts) : E.baseline(cells, idx, opts);
     return {
       districts: ds, cells, vehicleRate, cellDistrict, places, geoms, roads: rl, bbox: bb, chargerIdx: idx, base, metric, graph, sites, mix,
+      prio: aspW > 1 && prio.some(x => x !== 1) ? prio : null, popYear: pop25 ? 2025 : 2011,
       gridIdx: opts.useGrid === false ? null : gridIndex(india),
       censusFlag: popTot && observed / popTot >= 0.9 ? "observed" : "imputed",
       pressureSource: evUploaded ? `uploaded EV registrations (${evUploaded}/${ds.length} districts)` : evVahan ? `VAHAN EV registrations by RTO, 2022 onward (${evVahan}/${ds.length} districts)` : "Census 2011 vehicle ownership proxy",
@@ -89,8 +97,12 @@
       const cIdx = new E.GridIndex(ctx.cells.map(c => ({ lat: c[1], lng: c[0] })), 0.05);
       const mixFor = (c) => { const n = cIdx.nearest(c.lat, c.lng, 30); return n ? ctx.mix[ctx.cellDistrict[n.i]] : null; };
       PM().applyToCandidates(cands, mixFor, { ...args.opts.pm, gridKind: ctx.gridIdx ? ctx.gridIdx.kind : null });
-      args.opts.catACap = args.opts.pm.capACatA === false ? null : catACapFor(cands, args.opts);
     }
+    // DISCOM spare capacity (uploaded feeder / transformer points): block sites or charge the upgrade
+    ctx.gridCap = args.gridCap && args.gridCap.points && args.gridCap.points.length ? MD().applyGridCapacity(cands, args.gridCap.points, args.opts, args.gridCap.cfg) : { applied: false };
+    if (args.opts.pm && args.opts.pm.enabled !== false) args.opts.catACap = args.opts.pm.capACatA === false ? null : catACapFor(cands, args.opts);
+    // bankable mode: payback for a charge point operator after subsidy
+    if (args.opts.bankable !== false) ctx.bank = MD().bankability(cands, ctx, args.opts, A().commercialEstimate);
     return { ctx, cands };
   }
 

@@ -40,6 +40,7 @@ jobs:
           node tests/engine.test.js
           node tests/advanced.test.js
           node tests/pmedrive.test.js
+          node tests/modes.test.js
           node tests/rebuild.parity.js
       - name: Commit if changed
         run: |

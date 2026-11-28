@@ -107,8 +107,11 @@
     budgetLakh: 250,
     budgetStateLakh: 2500,
     metric: "straight",                   // straight | network (coarse highway graph)
-    commercial: { evShare: 0.03, sessionsPerEvWeek: 0.5, kwhPerSession: 18, marginPerKwh: 6, opexLakhYr: 2.5 }, // hypotheses
+    commercial: { evShare: 0.03, sessionsPerEvWeek: 0.5, kwhPerSession: 18, marginPerKwh: 6, opexLakhYr: 2.5, maxUtil: 0.15 }, // hypotheses; maxUtil caps sales at 15% of rated power (≈3.6 full-power hours a day)
     chargerFilter: "all",                  // all | dc | verified
+    popYear: 2025,                         // 2025 (WorldPop growth on Census 2011 cells) | 2011 (Census only)
+    aspWeight: 1,                          // >1 weights people in NITI Aayog aspirational districts in the optimiser
+    bankYears: 7,                          // bankable mode: every site must pay back within this many years
   };
 
   /* ---------- region model ---------- */
@@ -266,7 +269,7 @@
     const near = ctx.chargerIdx.within(c.lat, c.lng, 15).map(n => ctx.chargerIdx.pts[n.i]);
     const ver = near.length ? near.filter(p => p.verified).length / near.length : 0.5;
     parts.push(["Charger listings nearby", 0.4 + 0.6 * ver, near.length ? `${Math.round(ver * 100)}% of ${near.length} nearby sites in ≥2 sources` : "no nearby listings"]);
-    parts.push(["Distance metric", ctx.metric === "network" ? 0.7 : 0.6, ctx.metric === "network" ? "routed on coarse highway graph" : "straight line × detour factor (no road routing)"]);
+    parts.push(["Distance metric", ctx.metric === "street" ? 0.85 : ctx.metric === "network" ? 0.7 : 0.6, ctx.metric === "street" ? "street network (OSRM) for routed cells and sites" : ctx.metric === "network" ? "routed on coarse highway graph" : "straight line × detour factor (no road routing)"]);
     parts.push(["Host feasibility", c.evidence ? (c.evidence.status === "ok" ? 0.95 : 0.5) : c.raw.feasibility == null ? 0.3 : 0.6,
       c.evidence ? `field evidence: ${c.evidence.status}${c.evidence.grid_kva ? `, ${c.evidence.grid_kva} kVA` : ""}${c.evidence.land ? `, land ${c.evidence.land}` : ""}` : c.raw.feasibility == null ? "host unknown, needs survey" : `host ${c.host === "hotspot" ? "unknown" : "inferred"}${c.raw.gridKm != null ? `; nearest ${ctx.gridIdx.kind === "substation" ? "substation" : "power plant"} ${c.raw.gridKm.toFixed(1)} km` : ""}; spare capacity unknown`]);
     const v = parts.reduce((a, p) => a + p[1], 0) / parts.length;
@@ -299,18 +302,23 @@
   function greedy(cells, base, cands, opts, mode = "gain", ctx = null) {
     if (mode === "commercial") return commercialGreedy(cells, base, cands, opts, ctx);
     if (mode === "corridor") cands = cands.filter(c => c.host === "highway" || (c.raw && c.raw.roadKm < 2));
+    if (mode === "bankable") cands = cands.filter(c => c.bank && c.bank.ok);
     const tau = opts.tauKm, B = opts.budgetLakh;
+    // shared grid capacity: sites snapped to one DISCOM feeder / transformer draw on the same spare kVA
+    const capUsed = new Map(), capOk = (c) => !c.cap || (capUsed.get(c.cap.key) || 0) + c.cap.need <= c.cap.limit + 1e-9;
+    const prio = ctx && ctx.prio;
     const d = Float64Array.from(base.dist);
     const chosen = [], steps = [], used = new Set();
     let remaining = B, catA = 0;
     const capA = opts.catACap != null ? opts.catACap : Infinity;   // PM E-DRIVE FAQ 1: Category A ≤ ~20% of requested subsidy
     const isA = (c) => c.pm && c.pm.category === "A";
-    const weightOf = (i) => mode === "equity" ? cells[i][2] * (1 + Math.min(3, base.dist[i] / tau)) : cells[i][2];
+    const weightOf = (i) => (mode === "equity" ? cells[i][2] * (1 + Math.min(3, base.dist[i] / tau)) : cells[i][2]) * (prio ? prio[i] : 1);
     for (;;) {
       let best = null;
       for (const c of cands) {
         if (used.has(c.id) || c.cost > remaining + 1e-9 || c.blocked) continue;
         if (isA(c) && catA + c.pm.subsidy > capA + 1e-9) continue;
+        if (!capOk(c)) continue;
         let g = 0;
         for (const [i, km] of c.reach) if (d[i] > tau && km <= tau) g += weightOf(i);
         if (g <= 0) continue;
@@ -319,6 +327,7 @@
       }
       if (!best) break;
       used.add(best.c.id); chosen.push(best.c); remaining -= best.c.cost; if (isA(best.c)) catA += best.c.pm.subsidy;
+      if (best.c.cap) capUsed.set(best.c.cap.key, (capUsed.get(best.c.cap.key) || 0) + best.c.cap.need);
       for (const [i, km] of best.c.reach) if (km < d[i]) d[i] = km;
       steps.push({ id: best.c.id, gain: best.g, ratio: best.r, remaining });
     }
@@ -328,7 +337,7 @@
     let total = 0; for (const s of steps) total += s.gain;
     let single = null;
     for (const c of cands) {
-      if (c.cost > B + 1e-9 || c.blocked || (isA(c) && c.pm.subsidy > capA + 1e-9)) continue;
+      if (c.cost > B + 1e-9 || c.blocked || (isA(c) && c.pm.subsidy > capA + 1e-9) || (c.cap && c.cap.need > c.cap.limit + 1e-9)) continue;
       let g = 0; for (const [i, km] of c.reach) if (base.dist[i] > tau && km <= tau) g += weightOf(i);
       if (!single || g > single.g) single = { c, g };
     }
@@ -372,18 +381,23 @@
 
   function byRank(cands, opts, key) {
     const sorted = [...cands].sort((a, b) => key(b) - key(a) || (a.id < b.id ? -1 : 1));
-    let rem = opts.budgetLakh; const sel = [];
-    for (const c of sorted) if (!c.blocked && c.cost <= rem + 1e-9 && key(c) > 0) { sel.push(c); rem -= c.cost; }
+    let rem = opts.budgetLakh; const sel = [], capUsed = new Map();
+    for (const c of sorted) {
+      if (c.blocked || c.cost > rem + 1e-9 || !(key(c) > 0)) continue;
+      if (c.cap && (capUsed.get(c.cap.key) || 0) + c.cap.need > c.cap.limit + 1e-9) continue;
+      sel.push(c); rem -= c.cost; if (c.cap) capUsed.set(c.cap.key, (capUsed.get(c.cap.key) || 0) + c.cap.need);
+    }
     return { selected: sel, steps: [] };
   }
 
   function runScenarios(ctx, cands, opts) {
     const { cells, base } = ctx;
     const plans = {
-      greedy: { name: "Greedy marginal gain per ₹", objective: "coverage", ...greedy(cells, base, cands, opts, "gain") },
-      equity: { name: "Equity-weighted greedy", objective: "equity", ...greedy(cells, base, cands, opts, "equity") },
-      corridor: { name: "Corridor reach (highway sites)", objective: "corridor", ...greedy(cells, base, cands, opts, "corridor") },
+      greedy: { name: "Greedy marginal gain per ₹", objective: "coverage", ...greedy(cells, base, cands, opts, "gain", ctx) },
+      equity: { name: "Equity-weighted greedy", objective: "equity", ...greedy(cells, base, cands, opts, "equity", ctx) },
+      corridor: { name: "Corridor reach (highway sites)", objective: "corridor", ...greedy(cells, base, cands, opts, "corridor", ctx) },
       commercial: { name: "Commercial screening", objective: "commercial", ...greedy(cells, base, cands, opts, "commercial", ctx) },
+      ...(cands.some(c => c.bank) ? { bankable: { name: `Bankable (every site pays back ≤ ${opts.bankYears || 7} yrs)`, objective: "bankable", ...greedy(cells, base, cands, opts, "bankable", ctx) } } : {}),
       score: { name: "Score-only ranking", ...byRank(cands, opts, c => c.score) },
       ratio: { name: "EV/charger ratio baseline", ...byRank(cands, opts, c => c.raw.pressure) },
     };

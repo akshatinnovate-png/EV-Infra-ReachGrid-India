@@ -44,14 +44,39 @@ jobs:
           node tests/engine.test.js
           node tests/advanced.test.js
           node tests/pmedrive.test.js
+          node tests/modes.test.js
 
       - name: Install desktop dependencies
         working-directory: desktop
         run: npm ci --no-audit --no-fund
 
-      - name: Build installer
+      - name: Build installer (signed when a certificate is configured)
         working-directory: desktop
-        run: npx electron-builder --win nsis --publish never
+        shell: pwsh
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          WIN_PUBLISHER_NAME: ${{ secrets.WIN_PUBLISHER_NAME }}
+        run: |
+          # Code signing: add repository secrets WIN_CSC_LINK (base64 of the .pfx, or an https URL to it),
+          # WIN_CSC_KEY_PASSWORD and WIN_PUBLISHER_NAME (the certificate's subject CN). See desktop/SIGNING.md.
+          if ($env:WIN_CSC_LINK) {
+            $env:CSC_LINK = $env:WIN_CSC_LINK; $env:CSC_KEY_PASSWORD = $env:WIN_CSC_KEY_PASSWORD
+            $pub = if ($env:WIN_PUBLISHER_NAME) { $env:WIN_PUBLISHER_NAME } else { "Team GoingAgain" }
+            npx electron-builder --win nsis --publish never "-c.extraMetadata.rgSigned=true" "-c.win.verifyUpdateCodeSignature=true" "-c.win.publisherName=$pub"
+          } else {
+            $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+            npx electron-builder --win nsis --publish never
+          }
+          if ($LASTEXITCODE -ne 0) { throw "electron-builder failed" }
+
+      - name: Report signature
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature "dist\ReachGrid-India-Setup.exe"
+          "Installer signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
+          "RG_SIGNED=$($sig.Status)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Smoke test (unpacked app, with network checks)
         working-directory: desktop
@@ -139,9 +164,9 @@ jobs:
           ReachGrid India $v for Windows 10/11 (64-bit).
 
           Download **ReachGrid-India-Setup.exe**, run it, and the app opens: no admin rights, no setup.
-          Windows may say "Windows protected your PC" because the installer is not code-signed yet: choose More info → Run anyway.
+          $(if ($env:RG_SIGNED -eq "Valid") { "The installer is code-signed." } else { 'Windows may say "Windows protected your PC" because the installer is not code-signed yet: choose More info → Run anyway.' })
 
-          Verified on Windows by the build pipeline: $(@($smoke.results).Count) checks passed on the installed app (workspace and every tab, PM E-DRIVE costing and Annexure B/C/D workbook, feasibility report PDF, queueing and S-curve, freight corridor plan, live challenge, local API and Unified Bharat E-Charge export, team server with remote roles and audit, role enforcement, audit chain), plus a networked run with street maps, routing, data update and in-app data rebuild, silent install, shortcuts and uninstall.
+          Verified on Windows by the build pipeline: $(@($smoke.results).Count) checks passed on the installed app (workspace and every tab, Public / e-Bus / Freight / All modes, aspirational districts, 2025 population, PM E-DRIVE costing and Annexure B/C/D workbook, feasibility report PDF, queueing and S-curve, freight corridor plan, live challenge, local API and Unified Bharat E-Charge export, team server with remote roles and audit, role enforcement, audit chain), plus a networked run with street maps, routing, data update and in-app data rebuild, silent install, shortcuts and uninstall.
 
           Data build: $(Select-String -Path data/india.js -Pattern 'data build (\d{4}\.\d{2}\.\d{2}-[0-9a-f]+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
           Commit: $env:GITHUB_SHA

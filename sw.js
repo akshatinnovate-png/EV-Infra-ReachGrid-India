@@ -1,7 +1,7 @@
 /* ReachGrid browser API — a service worker that serves the §7.2 API contracts from the shared core.
  * The desktop app serves the same core over a real local HTTP server. */
 self.window = self;
-importScripts("vendor/lp-solver.js", "js/engine.js", "js/region.js", "js/advanced.js", "js/jobs.js", "js/apicore.js");
+importScripts("vendor/lp-solver.js", "js/engine.js", "js/pmedrive.js", "js/modes.js", "js/region.js", "js/advanced.js", "js/jobs.js", "js/apicore.js");
 
 const SCOPE = new URL(self.registration.scope).pathname;
 const API = SCOPE + "api/v1";
@@ -25,7 +25,7 @@ async function tx(mode, fn) { const d = await db(); return new Promise((res, rej
 
 const api = self.RGApiCore.createAPI({
   global: self, API, SCOPE, transport: "service worker (runs in your browser; no server)",
-  core: async () => { await loadData("data/india.js"); await loadData("data/roads.js"); return { india: self.RG_INDIA, roads: self.RG_ROADS }; },
+  core: async () => { await loadData("data/india.js"); await loadData("data/roads.js"); await loadData("data/pop2025.js").catch(() => {}); await loadData("data/aspirational.js").catch(() => {}); return { india: self.RG_INDIA, roads: self.RG_ROADS }; },
   stateData: async (sid) => { await loadData(`data/state/${sid}.js`); return self.RG_STATE[sid]; },
   putScenario: (rec) => tx("readwrite", st => st.put(rec)),
   getScenario: (id) => tx("readonly", st => st.get(id)),

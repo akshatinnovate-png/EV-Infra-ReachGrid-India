@@ -91,7 +91,7 @@
         <a class="ab-brand" href="./" id="ab-exit" title="Back to site">⚡ ReachGrid <span>India</span></a>
         <div class="crumbs" id="crumbs"></div>
         <div class="ab-search" id="ab-search"></div>
-        <div class="seg ab-mode"><button id="ab-atlas" aria-pressed="true">Atlas</button><button id="ab-corr" aria-pressed="false">Corridor</button></div>
+        <div class="seg ab-mode" role="group" aria-label="Planning mode"><button id="ab-atlas" aria-pressed="true" title="Public charging for everyone (PM E-DRIVE)">Public</button><button id="ab-bus" aria-pressed="false" title="e-Bus depot charging for city fleets">e-Bus</button><button id="ab-freight" aria-pressed="false" title="Heavy-duty charging for e-trucks on a highway">Freight</button><button id="ab-all" aria-pressed="false" title="Public, e-bus and freight together for one district">All</button><button id="ab-corr" aria-pressed="false" title="Can an EV make this trip?">Trip</button></div>
         <div class="ab-tools">
           <button class="ab-btn" id="ab-left" title="Toggle navigator  [" aria-pressed="true">☰</button>
           <button class="ab-btn" id="ab-right" title="Toggle inspector  ]" aria-pressed="true">▤</button>
@@ -185,6 +185,7 @@
   <script src="js/teamclient.js"></script>
   <script src="js/xlsx.js"></script>
   <script src="js/pmedrive.js"></script>
+  <script src="js/modes.js"></script>
   <script src="js/region.js"></script>
   <script src="js/advanced.js"></script>
   <script src="js/jobs.js"></script>

@@ -25,7 +25,7 @@
       <li><a href="#scope">Scope and principles</a></li><li><a href="#data">Data sources and governance</a></li><li><a href="#demand">Demand model</a></li>
       <li><a href="#access">Reachability</a></li><li><a href="#candidates">Candidate sites</a></li><li><a href="#score">Scoring</a></li>
       <li><a href="#optimise">Optimisation</a></li><li><a href="#pmedrive">PM E-DRIVE costing &amp; proposal</a></li><li><a href="#queue">Peak-hour queueing</a></li><li><a href="#objectives">Planning objectives</a></li><li><a href="#confidence">Confidence</a></li>
-      <li><a href="#validation">Validation</a></li><li><a href="#monitor">Portfolio monitoring</a></li><li><a href="#forecast">Multi-year forecast</a></li><li><a href="#limits">Limitations</a></li><li><a href="./#submission">Team &amp; disclosures</a></li>
+      <li><a href="#validation">Validation</a></li><li><a href="#monitor">Portfolio monitoring</a></li><li><a href="#forecast">Multi-year forecast</a></li><li><a href="#modes">Modes and constraints</a></li><li><a href="#limits">Limitations</a></li><li><a href="./#submission">Team &amp; disclosures</a></li>
     </ol>
 
     <h2 id="scope">1. Scope and principles</h2>
@@ -132,7 +132,18 @@
     <p>The gap is required points minus existing points (published guns, plus imputed guns for sites that publish none). Separately, the spatial requirement is the number of new sites the greedy optimiser needs to bring a target share of people within τ. Capacity need and coverage need answer different questions, so both are reported.</p>
     <p><b>Grid proximity.</b> Feasibility includes distance to the nearest electricity asset: OpenStreetMap substations when the refresh workflow can fetch them, else WRI power plants (a coarser proxy, 80 km scale). Proximity is not spare capacity; that comes from the DISCOM through the Evidence tab.</p>
 
-    <h2 id="limits">15. Limitations</h2>
+    <h2 id="modes">15. Planning modes and real-world constraints (1.2)</h2>
+    <p><b>2025 population.</b> District totals for 2025 come from WorldPop R2025A (1 km, constrained, UN-adjusted, CC BY 4.0): each 1 km pixel is assigned to the district containing its centre. The growth factor 2025 ÷ 2011 scales that district's Census 2011 demand cells, so where people live inside a district and the household attributes stay those of the census. Where a district's factor is more than 1.5× away from its state's (simplified coastlines, islands, apportioned census), the state factor is used; 122 of 737 districts. <span class="tag der">derived</span></p>
+    <div class="formula-block">f(d) = WorldPop₂₀₂₅(d) / Census₂₀₁₁(d)     cell weight₂₀₂₅ = cell weight₂₀₁₁ · f(d)     EV pressure = VAHAN EVs / (Census₂₀₁₁(d) · f(d))</div>
+    <p><b>Aspirational districts.</b> NITI Aayog's 112 aspirational districts are matched to current boundaries and outlined on every map. With the priority switched on, people in those districts count ×1.5 in the greedy objective (coverage and people counts are still reported unweighted).</p>
+    <p><b>DISCOM capacity.</b> Uploaded feeder or distribution-transformer points (spare kVA) are a hard constraint. Each site snaps to the nearest point within a radius and needs its rated power ÷ 0.95 kVA. Sites on one point share its spare capacity: the optimiser skips a site once earlier picks have used it up. A site that needs more than the point has is excluded, or kept with the shortfall charged at an editable ₹ per kVA. Sites with no point in range keep "capacity unknown".</p>
+    <div class="formula-block">pick c only if Σ need(selected on p) + need(c) ≤ spare(p)     upgrade cost(c) = max(0, need(c) − spare(p)) · ₹/kVA</div>
+    <p><b>Bankable sites.</b> A coverage plan restricted to sites that pay back for a charge point operator within N years: outlay after PM E-DRIVE subsidy ÷ (yearly gross margin − opex). Sales are the commercial screen's sessions, capped at 15% utilisation of the station's rated power (about 3.6 full-power hours a day, editable). All inputs are hypotheses until calibrated with real sessions in the Portfolio tab.</p>
+    <p><b>e-Bus depots.</b> Fleet: e-buses registered on VAHAN since 2022 (or the 2030 adoption-curve fleet). One charger serves ⌊kW · efficiency · window ÷ (km per day · kWh per km)⌋ buses overnight. Depots (fleet ÷ depot capacity) are placed by greedy k-median on population, from bus stations and town edges, with a penalty for each km to the nearest substation; buses are allocated to depots by the population each serves, capped at depot capacity. Cost: BEE EVSE benchmark per charger, grid connection per MW and civil works per depot (assumptions). PM-eBus Sewa funds depot infrastructure per sanction, so no PM E-DRIVE subsidy is applied.</p>
+    <p><b>Freight.</b> On a corridor: highway stations (1 × 240 kW + 2 × 60 kW) placed so a truck always reaches a heavy-duty charger, reusing listed chargers ≥ 120 kW and preferring Category B toll plazas and PSU outlets. Inside a district (All mode): every point on its major highways must be within half the usable truck range of a heavy-duty charger, by greedy set cover.</p>
+    <p><b>Street routing.</b> For a district, demand cells within reach and the strongest candidate sites (plus every site any plan picked) are routed on the OSRM street network (table service, ≤ 100 points a request, cached). Routed distances replace straight line × detour for those cells and sites; the rest keep the detour factor.</p>
+
+    <h2 id="limits">16. Limitations</h2>
     <ul>
       <li>Charger listings are point-in-time: power and tariff are missing for about 45%, and operational status is not observed.</li>
       <li>Demand is Census 2011. Growth since then is not modelled unless EV registrations are uploaded.</li>

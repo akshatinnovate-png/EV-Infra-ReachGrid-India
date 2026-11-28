@@ -27,8 +27,8 @@ function createServer({ appDir, userDir, gov, log = () => {}, fetchImpl = fetch,
   const tileDirFor = () => path.join(tileRoot, tileKey());
   const tileSrc = (z, x, y) => tileTemplate().replace("{s}", "abc"[(x + y) % 3]).replace("{z}", z).replace("{x}", x).replace("{y}", y).replace("{r}", "");
   const TILE_UA = "ReachGrid-India-Desktop/1.0 (+https://github.com/akshatinnovate-png/EV-Infra-ReachGrid-India)";
-  const scenDir = path.join(userDir, "scenarios");
-  for (const d of [overlayDir, tileRoot, scenDir]) fs.mkdirSync(d, { recursive: true });
+  const scenDir = path.join(userDir, "scenarios"), osrmCacheDir = path.join(userDir, "osrm-cache");
+  for (const d of [overlayDir, tileRoot, scenDir, osrmCacheDir]) fs.mkdirSync(d, { recursive: true });
 
   /* ---------- engine in this process (same browser scripts, evaluated in a sandbox global) ---------- */
   const G = { console, setTimeout, clearTimeout, Math, Date, JSON };
@@ -40,9 +40,9 @@ function createServer({ appDir, userDir, gov, log = () => {}, fetchImpl = fetch,
     if (rel.startsWith("data/") && fs.existsSync(o)) return fs.readFileSync(o, enc);
     return fs.readFileSync(path.join(appDir, rel), enc);
   }
-  for (const f of ["vendor/lp-solver.js", "js/engine.js", "js/pmedrive.js", "js/region.js", "js/advanced.js", "js/jobs.js", "js/apicore.js"]) load(f);
+  for (const f of ["vendor/lp-solver.js", "js/engine.js", "js/pmedrive.js", "js/modes.js", "js/region.js", "js/advanced.js", "js/jobs.js", "js/apicore.js"]) load(f);
   let coreLoaded = false;
-  const core = async () => { if (!coreLoaded) { load("data/india.js"); load("data/roads.js"); coreLoaded = true; } return { india: G.RG_INDIA, roads: G.RG_ROADS }; };
+  const core = async () => { if (!coreLoaded) { load("data/india.js"); load("data/roads.js"); for (const f of ["data/pop2025.js", "data/aspirational.js"]) { try { load(f); } catch { } } coreLoaded = true; } return { india: G.RG_INDIA, roads: G.RG_ROADS }; };
   const stateData = async (sid) => { if (!/^[a-z0-9-]+$/.test(sid)) throw new Error("bad state id"); if (!G.RG_STATE || !G.RG_STATE[sid]) load(`data/state/${sid}.js`); return G.RG_STATE[sid]; };
   const reloadData = () => { coreLoaded = false; G.RG_STATE = {}; G._rgGraph = null; };
 
@@ -163,6 +163,19 @@ function createServer({ appDir, userDir, gov, log = () => {}, fetchImpl = fetch,
         if (!/^-?\d+(\.\d+)?,-?\d+(\.\d+)?;-?\d+(\.\d+)?,-?\d+(\.\d+)?$/.test(c)) return send(res, 400, "coords must be lng,lat;lng,lat");
         const buf = await fetchBuf(`https://router.project-osrm.org/route/v1/driving/${c}?overview=full&geometries=geojson`, { timeout: 30000 });
         return send(res, 200, buf, { "Content-Type": "application/json" });
+      }
+      if (p === "/proxy/osrm-table") {
+        // street distances for city plans: one OSRM table request (sources × destinations), cached on disk by query
+        const c = u.searchParams.get("coords") || "", src = u.searchParams.get("sources") || "", dst = u.searchParams.get("destinations") || "";
+        const pts = c.split(";");
+        if (pts.length < 2 || pts.length > 100 || !pts.every(x => /^-?\d{1,3}\.\d{1,6},-?\d{1,2}\.\d{1,6}$/.test(x)) || !/^[\d;]+$/.test(src) || !/^[\d;]+$/.test(dst)) return send(res, 400, "bad table query");
+        const q = `${c}?sources=${src}&destinations=${dst}&annotations=distance`;
+        const key = crypto.createHash("sha1").update(q).digest("hex"), f = path.join(osrmCacheDir, key + ".json");
+        if (fs.existsSync(f)) return send(res, 200, fs.readFileSync(f), { "Content-Type": "application/json", "X-Cache": "hit" });
+        const base = ((gov && gov.settings().osrmUrl) || "https://router.project-osrm.org").replace(/\/+$/, "");
+        const buf = await fetchBuf(`${base}/table/v1/driving/${q}`, { timeout: 30000 });
+        try { const j = JSON.parse(buf.toString()); if (j.code === "Ok") fs.writeFileSync(f, buf); } catch { }
+        return send(res, 200, buf, { "Content-Type": "application/json", "X-Cache": "miss" });
       }
       if (p === "/proxy/overpass" && req.method === "POST") {
         const q = await readBody(req);

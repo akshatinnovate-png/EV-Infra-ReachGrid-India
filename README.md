@@ -163,12 +163,26 @@ Panel layout and sizes are remembered. On phones the panels stack under the map.
 
 Limits that a static site cannot remove: roles and the audit log are enforced in the browser, not on a server; the API answers only pages on this origin; the highway graph is 1:10m, not street-level.
 
+## 1.2: planning modes and real-world constraints
+
+| Feature | Detail |
+|---|---|
+| Modes | **Public** (PM E-DRIVE public charging), **e-Bus** (depot charging for a city fleet), **Freight** (heavy-duty stations on a corridor), **All** (the three together for one district, with combined cost, subsidy, MW and Annexures), **Trip** (can a car make this journey) |
+| e-Bus depots | Fleet from VAHAN e-bus registrations (or the 2030 adoption-curve fleet); depots placed by population-weighted k-median from bus stations and towns, penalised for distance to a substation; chargers sized so every bus recharges in the overnight window; depot capacity enforced. PM-eBus Sewa funds depot infrastructure per sanction, so no PM E-DRIVE subsidy is applied (`js/modes.js`) |
+| Aspirational districts | NITI Aayog's 112 aspirational districts, matched to current boundaries (`data/aspirational.js`), outlined in yellow, tagged ADP, and an optional ×1.5 priority weight on their people in the optimiser |
+| DISCOM grid capacity | Upload `lat, lng, spare_kva` for feeders or transformers; each site snaps to the nearest point, sites on one point share its spare capacity in every plan, and a site that needs more is excluded or charged the upgrade (₹ per kVA, editable) |
+| Bankable sites | A coverage plan restricted to stations that pay back for an operator within N years after PM E-DRIVE subsidy; sales are capped at 15% utilisation of rated power (editable) |
+| 2025 population | WorldPop R2025A (1 km, UN-adjusted, CC BY 4.0) district totals as growth factors on Census 2011 cells; districts whose ratio is more than 1.5× off their state's (boundary mismatch) use the state ratio (`pipeline/pop2025.py`) |
+| Street routing | City plans can route demand cells and the strongest candidate sites on the OSRM street network (table service, batched, cached on disk in the desktop app); Settings can point at an agency's own OSRM server |
+| Code signing | CI signs the installer when a certificate is configured as repository secrets, and signed builds keep the updater's publisher check (`desktop/SIGNING.md`) |
+
 ## Tests
 
 ```bash
 node tests/engine.test.js
 node tests/advanced.test.js
 node tests/pmedrive.test.js     # PM E-DRIVE subsidy maths, Erlang C, S-curve, Annexure workbook, integration
+node tests/modes.test.js        # e-bus depots, district freight, DISCOM capacity, bankability, 2025 population, aspirational weight
 node tests/rebuild.parity.js    # in-app rebuild reproduces the Python pipeline (needs pipeline/raw/)
 ```
 
@@ -189,14 +203,15 @@ The tests run against the real bundled data and cover the proposal §8 acceptanc
 bash pipeline/fetch_sources.sh                    # downloads raw sources into pipeline/raw/
 pip install shapely && npm i -g mapshaper pbf@3
 python3 pipeline/build.py                         # writes data/*.js (~15 MB, lazy-loaded per state)
+python3 pipeline/pop2025.py raw/ind_pop_2025_CN_1km_R2025A_UA_v1.tif data   # 2025 population (WorldPop, needs rasterio)
 ```
 
 ## Limits (stated in the app too)
 
 - Charger listings are point-in-time and **not verified as operational**. Power and tariff are missing for about 45% of stations.
-- Demand is **Census 2011**. Growth since then and actual EV registrations are not modelled; vehicle ownership is a pressure proxy.
-- Distances are straight-line × a detour factor, not routed. The highway graph is coarse (1:10m).
-- Grid capacity, land, permits and safety are **not assessed**. The shortlist is for field validation, not a construction decision.
+- Demand is **Census 2011** where people live, scaled to **2025 district totals** from WorldPop (a modelled estimate, not a count). EV pressure uses VAHAN registrations.
+- Distances are straight-line × a detour factor unless street routing is run for a district. The highway graph is coarse (1:10m).
+- Grid capacity is **only assessed where DISCOM data is uploaded**; land, permits and safety are not assessed. The shortlist is for field validation, not a construction decision.
 - Cost figures are planning assumptions you can edit, not quotes.
 
 ## Structure

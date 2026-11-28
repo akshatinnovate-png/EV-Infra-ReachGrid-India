@@ -476,3 +476,24 @@ body.desktop .nav, body.desktop .hero, body.desktop .launch { display: none !imp
 .ab-btn.ab-wide{width:auto;padding:0 10px;font-weight:600}
 @media (max-width:900px){.split{grid-template-columns:1fr}.sgrid{grid-template-columns:1fr}}
 .ab-btn, .ab-role { white-space: nowrap; }
+
+/* ---------------- 1.2: planning modes, aspirational districts, DISCOM capacity, lighter menus ---------------- */
+.tag.asp { color: #6a5200; background: #ffe45c; border-color: #b38f00; }
+.asp-badge { display: inline-block; background: #ffe45c; color: #1b1b1d; border: 1.5px solid #1b1b1d; font: 600 11px var(--mono); padding: 2px 8px; margin: 0 0 8px; box-shadow: 2px 2px 0 #1b1b1d; }
+.asp-dot { display: inline-block; width: 10px; height: 10px; background: #ffe45c; border: 1.5px solid #1b1b1d; vertical-align: -1px; }
+.sw.asp-sw { background: transparent; border: 3px solid #f5c400; box-shadow: 0 0 0 1px #1b1b1d; }
+.sel-pin.bus-pin { width: 28px; background: #3d7bd9; }
+.sel-pin.frt-pin { width: 28px; background: #1f6f4a; }
+.sw.bus-sw { background: #3d7bd9; } .sw.frt-sw { background: #1f6f4a; }
+.sw-dot { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border: 1px solid #1b1b1d; vertical-align: 0; }
+.sw-dot.pub { background: var(--hot); } .sw-dot.bus { background: #3d7bd9; } .sw-dot.frt { background: #1f6f4a; }
+details.opt { border-top: 1.5px solid var(--line); margin: 8px 0 0; padding: 6px 0 2px; }
+details.opt > summary { cursor: pointer; font: 500 11.5px var(--mono); list-style: none; display: flex; justify-content: space-between; }
+details.opt > summary::after { content: "+"; font-weight: 700; }
+details.opt[open] > summary::after { content: "–"; }
+details.opt > summary::-webkit-details-marker { display: none; }
+details.opt[open] > summary { margin-bottom: 6px; }
+.tabs .tab-more { flex: 0 1 auto; border: 0; border-left: 1.5px solid var(--line); background: none; font: 12px var(--mono); padding: 6px 6px; cursor: pointer; color: inherit; }
+.tabs .tab-more[data-on="1"] { background: var(--ink); color: var(--paper); }
+body.app-mode #w-insp .tabs button { flex: 1 1 15%; }
+.ab-mode button { padding: 3px 7px; }

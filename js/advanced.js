@@ -263,12 +263,17 @@
     const comp = E.competitorCounts(ctx, opts);
     let capture = 0;
     for (const [i, km] of site.reach) if (km <= tau) capture += ctx.cells[i][2] * (ctx.vehicleRate[i] || 0) / (comp[i] + 1);
-    const evShare = /uploaded/.test(ctx.pressureSource || "") ? 1 : a.evShare;
-    const sessionsDay = calib && calib.k ? capture * calib.k : (capture * evShare * a.sessionsPerEvWeek) / 7;
+    const evShare = /uploaded|VAHAN/.test(ctx.pressureSource || "") ? 1 : a.evShare;   // pressure is already EVs (VAHAN / upload), not vehicle households
+    const raw = calib && calib.k ? capture * calib.k : (capture * evShare * a.sessionsPerEvWeek) / 7;
+    // physical ceiling: a station cannot sell more than its guns deliver at the assumed maximum utilisation
+    const PMx = typeof module !== "undefined" && module.exports ? require("./pmedrive.js") : (typeof self !== "undefined" ? self : this).RGPMEDrive;
+    const kw = site.arch && PMx ? PMx.ratingKw(site.arch) : ({ dc60: 60, dc30: 30, ac22: 44 })[opts.hardware] || 60;
+    const maxSessions = kw * 24 * (a.maxUtil ?? 0.15) / Math.max(1, a.kwhPerSession);
+    const sessionsDay = Math.min(raw, maxSessions);
     const kwhYear = sessionsDay * 365 * a.kwhPerSession;
     const grossLakh = (kwhYear * a.marginPerKwh) / 1e5;
     const netLakh = grossLakh - a.opexLakhYr;
-    return { capture, sessionsDay, kwhYear, grossLakh, netLakh, paybackYears: netLakh > 0 ? site.cost / netLakh : null, basis: calib && calib.k ? "recalibrated from portfolio" : "assumptions (hypothesis)" };
+    return { capture, sessionsDay, capped: raw > maxSessions, kwhYear, grossLakh, netLakh, paybackYears: netLakh > 0 ? site.cost / netLakh : null, basis: calib && calib.k ? "recalibrated from portfolio" : "assumptions (hypothesis)" };
   }
   /** fit observed sessions/day ≈ k × predicted capture (least squares through origin) */
   function recalibrate(rows) {

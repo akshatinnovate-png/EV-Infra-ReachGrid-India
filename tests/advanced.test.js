@@ -11,10 +11,11 @@ const opts = { ...E.DEFAULTS, weights: { ...E.DEFAULTS.weights } };
 const args = { india, stateData: jh, roads, districtIds: ["jharkhand.east-singhbhum"], opts };
 
 console.log("Objectives");
-t("six plans incl. commercial and corridor; all within budget", () => {
+t("seven plans incl. commercial, corridor and bankable; all within budget", () => {
   const { ctx, cands } = Rg.analyse(args);
   const p = E.runScenarios(ctx, cands, opts);
-  assert.deepStrictEqual(Object.keys(p).sort(), ["commercial", "corridor", "equity", "greedy", "ratio", "score"]);
+  assert.deepStrictEqual(Object.keys(p).sort(), ["bankable", "commercial", "corridor", "equity", "greedy", "ratio", "score"]);
+  for (const c of p.bankable.selected) assert(c.bank && c.bank.ok, "bankable plan only picks sites that pay back");
   for (const k in p) assert(p[k].metrics.cost <= opts.budgetLakh + 1e-9, k);
   assert(p.corridor.selected.every(c => c.host === "highway" || c.raw.roadKm < 2));
   assert(p.greedy.metrics.equityGap != null);

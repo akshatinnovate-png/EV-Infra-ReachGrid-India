@@ -25,7 +25,7 @@ function createGovernance(userDir) {
 
   let users = readJSON("users.json", null);
   if (!users) { users = { owner: { name: "Owner", role: "admin", hash: null, created: new Date().toISOString() } }; writeJSON("users.json", users); }
-  let settings = { teamServer: false, teamPort: 47800, tileUrl: "", requireSignIn: false, apiKey: crypto.randomBytes(18).toString("base64url"), apiWrite: false, apiPort: 0, osrmRouting: true, autoUpdate: true, ...readJSON("settings.json", {}) };
+  let settings = { teamServer: false, teamPort: 47800, tileUrl: "", requireSignIn: false, apiKey: crypto.randomBytes(18).toString("base64url"), apiWrite: false, apiPort: 0, osrmRouting: true, osrmUrl: "", autoUpdate: true, ...readJSON("settings.json", {}) };
   writeJSON("settings.json", settings);
   let workspace = readJSON("workspace.json", {});
   const sessions = new Map();
@@ -161,12 +161,17 @@ function createGovernance(userDir) {
   }
   function updateSettings(patch) {
     if (!can("settings")) return { ok: false, error: "Only an Admin can change settings" };
-    const allowed = ["requireSignIn", "apiWrite", "apiPort", "osrmRouting", "autoUpdate", "tileUrl", "teamServer", "teamPort"];
+    const allowed = ["requireSignIn", "apiWrite", "apiPort", "osrmRouting", "osrmUrl", "autoUpdate", "tileUrl", "teamServer", "teamPort"];
     for (const k of Object.keys(patch)) if (!allowed.includes(k)) return { ok: false, error: "Unknown setting " + k };
     if ("tileUrl" in patch && patch.tileUrl) {
       const t = String(patch.tileUrl).trim();
       if (!/^https:\/\/\S+$/.test(t) || !["{z}", "{x}", "{y}"].every(k => t.includes(k))) return { ok: false, error: "Tile URL must start with https:// and contain {z}, {x} and {y}" };
       patch.tileUrl = t;
+    }
+    if ("osrmUrl" in patch && patch.osrmUrl) {
+      const t = String(patch.osrmUrl).trim().replace(/\/+$/, "");
+      if (!/^https?:\/\/[^\s/]+(:\d+)?(\/\S*)?$/.test(t)) return { ok: false, error: "OSRM server must be an http(s) URL, e.g. https://osrm.example.gov.in" };
+      patch.osrmUrl = t;
     }
     if (patch.teamServer && !(patch.requireSignIn ?? settings.requireSignIn)) return { ok: false, error: "Turn on 'require a password' (Users tab) before sharing on the network" };
     if (patch.requireSignIn === false && settings.teamServer) return { ok: false, error: "Stop the team server before turning off sign-in" };
