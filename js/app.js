@@ -163,11 +163,11 @@
   function clearLayers(...ks) { ks.forEach(k => G[k].clearLayers()); }
   /* NITI Aayog aspirational districts: a yellow outline over the choropleth (dark under-stroke for contrast) */
   const isAsp = (did) => !!(INDIA.aspirational && INDIA.aspirational.has(did));
-  function drawAspirational(ds, w = 2.2) {
+  function drawAspirational(ds, w = 2.2, light = false) {
     clearLayers("asp"); if (S.layers.asp === false || !INDIA.aspirational) return;
     for (const d of ds) if (isAsp(d.id)) {
-      L.geoJSON(d.geom, { interactive: false, style: { color: "#1b1b1d", weight: w + 2, opacity: 0.55, fill: false } }).addTo(G.asp);
-      L.geoJSON(d.geom, { interactive: false, style: { color: "#f5c400", weight: w, opacity: 1, fill: false } }).addTo(G.asp);
+      if (!light) L.geoJSON(d.geom, { interactive: false, style: { color: "#1b1b1d", weight: w + 2, opacity: 0.5, fill: false } }).addTo(G.asp);
+      L.geoJSON(d.geom, { interactive: false, style: { color: light ? "#e6b800" : "#f5c400", weight: w, opacity: 1, fill: light, fillColor: "#ffe45c", fillOpacity: light ? 0.18 : 0 } }).addTo(G.asp);
     }
   }
   const aspBadge = (did) => isAsp(did) ? `<div class="asp-badge">Aspirational district · NITI Aayog</div>` : "";
@@ -204,7 +204,7 @@
 
   /* draw India (states or districts choropleth) */
   function drawIndia() {
-    setTiles(false); clearLayers("context", "base", "roads", "cells", "chargers", "places", "cands", "sites", "osm");
+    setTiles(false); clearLayers("context", "base", "roads", "cells", "chargers", "places", "cands", "sites", "osm", "modes");
     if (!isRoute()) clearLayers("route");
     const m = METRICS[S.metric];
     const feats = S.unit === "states" ? INDIA.states : INDIA.districts;
@@ -225,13 +225,13 @@
     }
     if (S.unit === "states" && !isRoute()) {
       for (const s of INDIA.states) {
-        if (s.stats.area < 6000) continue;
+        if (s.stats.area < 25000) continue;
         const c = L.geoJSON(s.geom).getBounds().getCenter();
         L.marker(c, { interactive: false, icon: L.divIcon({ className: "", html: `<div class="state-lbl">${esc(s.name.length > 16 ? s.name.split(" ").map(w => w[0]).join("") : s.name)}</div>`, iconSize: [120, 14], iconAnchor: [60, 7] }) }).addTo(G.places);
       }
     }
     if (isRoute() && ROADS) for (const [t, co] of ROADS.lines) L.polyline(co.map(([x, y]) => [y, x]), { color: "#1b1b1d", weight: t === 1 ? 1.2 : 0.6, opacity: 0.45, interactive: false, renderer: canvasR }).addTo(G.roads);
-    if (!isRoute()) drawAspirational(INDIA.districts, S.unit === "states" ? 1.4 : 2); else clearLayers("asp");
+    if (!isRoute()) drawAspirational(INDIA.districts, S.unit === "states" ? 1 : 1.6, true); else clearLayers("asp");
     if (S.layers.chargersIndia) drawNationalChargers();
   }
   function drawNationalChargers(bounds) {
@@ -245,7 +245,7 @@
 
   /* draw a state: districts choropleth with medium geometry */
   function drawState(sd) {
-    setTiles(S.layers.tiles && S.layers.stateTiles); clearLayers("context", "base", "roads", "cells", "chargers", "places", "cands", "sites", "osm", "route");
+    setTiles(S.layers.tiles && S.layers.stateTiles); clearLayers("context", "base", "roads", "cells", "chargers", "places", "cands", "sites", "osm", "route", "modes");
     drawContextStates(S.sid);
     const m = METRICS[S.metric];
     const br = breaks(sd.districts.map(d => m.get(statOf(d.id) || {})));
@@ -629,7 +629,7 @@
   function kpiGrid(st, extra = []) {
     const dcShare = st.chargers ? st.dc_sites / st.chargers : null;
     return `<div class="kpis">${[
-      ...(() => { const p = pop25Of(st); return p ? [[people(p), `people in 2025 (${people(st.pop)} in 2011)`]] : [[people(st.pop), "people (Census 2011)"]]; })(), [nIN(st.chargers), "charging sites"], [nIN(st.per_lakh, 2), "per lakh people"],
+      ...(() => { const p = pop25Of(st); return p ? [[people(p), `people, 2025 · <span title="Census 2011">${people(st.pop)} in 2011</span>`]] : [[people(st.pop), "people (Census 2011)"]]; })(), [nIN(st.chargers), "charging sites"], [nIN(st.per_lakh, 2), "per lakh people"],
       [pct(st.coverage["10"], 0), "within 10 km*"], [km(st.mean_dist), "mean distance*"], [pct(dcShare, 0), "DC fast sites"],
       [st.median_kw ? st.median_kw + " kW" : "—", "median max power"], [st.median_price ? "₹" + st.median_price : "—", "median tariff /kWh"], [pct(st.verified, 0), "≥2-source sites"],
       ...extra].map(([b, s]) => `<div class="kpi"><b>${b}</b><span>${s}</span></div>`).join("")}</div>
@@ -1112,6 +1112,7 @@
     const line = r.path.map(([x, y]) => [y, x]);
     L.polyline(line, { color: "#fff", weight: 9, opacity: 0.9 }).addTo(G.route);
     L.polyline(line, { color: "#1b1b1d", weight: 4 }).addTo(G.route);
+    if (S.mode === "freight") { [[S.route.from, "A"], [S.route.to, "B"]].forEach(([p, t]) => L.marker([p[2], p[1]], { icon: L.divIcon({ className: "", html: `<div class="sel-pin" style="background:#1b1b1d">${t}</div>`, iconSize: [24, 24], iconAnchor: [12, 12] }) }).addTo(G.route)); map.flyToBounds(L.latLngBounds(line), { ...mapPad(), duration: 0.8 }); drawFreight(); return; }
     for (const gp of g.gaps) if (gp.km > g.usable * 0.6) {
       const seg = g.dense.filter(p => p[2] >= gp.from && p[2] <= gp.to).map(p => [p[1], p[0]]);
       if (seg.length > 1) L.polyline(seg, { color: gp.km > g.usable ? "#b11a52" : "#e44fbf", weight: 7, opacity: 0.9 }).bindTooltip(`${gp.km.toFixed(0)} km without a charger within ${S.route.opts.buffer} km`, { className: "rg-tip", sticky: true }).addTo(G.route);
@@ -1195,7 +1196,7 @@
   }
   function drawFreight() {
     const F = S.freight; if (!F) return;
-    F.used.forEach(h => L.marker([h.lat, h.lng], { icon: L.divIcon({ className: "", html: `<div class="charger-sq"></div>`, iconSize: [12, 12], iconAnchor: [6, 6] }) }).bindTooltip(`Existing heavy-duty: ${esc(h.name)} (${h.kw} kW) · km ${h.at.toFixed(0)}`, { className: "rg-tip" }).addTo(G.route));
+    F.used.forEach(h => L.marker([h.lat, h.lng], { icon: L.divIcon({ className: "", html: `<div class="hd-dot"></div>`, iconSize: [14, 14], iconAnchor: [7, 7] }) }).bindTooltip(`Existing heavy-duty: ${esc(h.name)} (${h.kw} kW) · km ${h.at.toFixed(0)}`, { className: "rg-tip" }).addTo(G.route));
     F.stations.forEach((s0, i) => L.marker([s0.lat, s0.lng], { zIndexOffset: 1200, icon: L.divIcon({ className: "", html: `<div class="sel-pin pop frt-pin">F${i + 1}</div>`, iconSize: [24, 24], iconAnchor: [12, 12] }) }).bindTooltip(`New highway EV PCS ${i + 1} · km ${s0.at.toFixed(0)} · Category ${s0.pm.category}`, { className: "rg-tip" }).addTo(G.route));
   }
   async function exportFreight() {
@@ -1276,7 +1277,7 @@
         <label class="f">Civil works ₹ L / depot<input type="number" min="0" step="5" data-bus="civilLakhPerDepot" value="${c.civilLakhPerDepot}"></label></div></details>
       <div class="hdr"><span>Depots</span><span class="sub">${P.busesPerCharger} buses per charger overnight</span></div>
       <table class="t"><thead><tr><th>#</th><th>Site</th><th class="n">Buses</th><th class="n">Chargers</th><th class="n">MW</th><th class="n">Grid</th></tr></thead><tbody>${P.depots.map((d, i) => `<tr class="click" data-ll="${d.lat},${d.lng}"><td>B${i + 1}</td><td>${esc(d.name)}</td><td class="n">${d.buses}</td><td class="n">${d.chargers}</td><td class="n">${d.mw.toFixed(1)}</td><td class="n">${d.cap ? (d.cap.ok ? `<span style="color:var(--good)">ok</span>` : `<span style="color:var(--bad)">short</span>`) : d.gridKm != null ? d.gridKm.toFixed(1) + " km" : "—"}</td></tr>`).join("")}</tbody></table>
-      <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap"><button class="btn sm" id="bus-csv">Depot list (CSV)</button>${(() => { const f30 = busFleet2030(), now = busFleetNow(S.did); return `<button class="btn sm ghost" data-fleet="${now}">Today: ${nIN(now)} buses</button>${f30 && f30 !== now ? `<button class="btn sm ghost" data-fleet="${f30}">2030 forecast: ${nIN(f30)}</button>` : ""}`; })()}</div>
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center"><button class="btn sm" id="bus-csv">Depot list (CSV)</button>${(() => { const f30 = busFleet2030(), now = busFleetNow(S.did); return `<span class="seg fleet-seg"><button data-fleet="${now}" aria-pressed="${P.fleet === now}">Today · ${nIN(now)}</button>${f30 && f30 !== now ? `<button data-fleet="${f30}" aria-pressed="${P.fleet === f30}">2030 · ${nIN(f30)}</button>` : ""}</span>`; })()}</div>
       <div class="note">Depot charging under PM-eBus Sewa is funded per sanction as behind-the-meter infrastructure, so no PM E-DRIVE subsidy is applied. Default fleet: e-buses registered in ${esc(name)} on VAHAN since 2022 (minimum 20). Costs are estimates; replace the grid figure with the DISCOM's.</div>`;
     $("#bus-fleet", el).onchange = (e) => { const m = store.get("bus_fleet", {}); m[S.did] = Math.max(1, +e.target.value || 1); store.set("bus_fleet", m); renderBusInsp(el); drawModeLayers(); };
     $$("[data-fleet]", el).forEach(b => b.onclick = () => { const m = store.get("bus_fleet", {}); m[S.did] = +b.dataset.fleet; store.set("bus_fleet", m); renderBusInsp(el); updateStatus(); });
@@ -1304,10 +1305,17 @@
     const bus = { sites: B.totals.depots, guns: B.totals.chargers, mw: B.totals.mw, cost: B.totals.costLakh, sub: null };
     const fr = { sites: Fr.stations.length, guns: Fr.stations.length * 3, mw: Fr.stations.reduce((a, s) => a + PM.ratingKw("highway") / 1000, 0), cost: Fr.summary.total, sub: Fr.summary.subsidy };
     const tot = { sites: pub.sites + bus.sites + fr.sites, guns: pub.guns + bus.guns + fr.guns, mw: pub.mw + bus.mw + fr.mw, cost: pub.cost + bus.cost + fr.cost, sub: pub.sub + fr.sub };
-    const row = (n, x, b) => `<tr${b ? ' style="font-weight:600"' : ""}><td>${n}</td><td class="n">${x.sites}</td><td class="n">${x.guns}</td><td class="n">${x.mw.toFixed(1)}</td><td class="n">${rupL(x.cost)}</td><td class="n">${x.sub == null ? "per sanction" : rupL(x.sub)}</td></tr>`;
-    el.innerHTML = `${aspBadge(S.did)}<table class="t"><thead><tr><th></th><th class="n">Sites</th><th class="n">Guns</th><th class="n">MW</th><th class="n">Cost</th><th class="n">Subsidy</th></tr></thead><tbody>
-        ${row(`<span class="sw-dot pub"></span>Public (${esc(plan.name.split(" (")[0])})`, pub)}${row('<span class="sw-dot bus"></span>e-Bus depots', bus)}${row('<span class="sw-dot frt"></span>Freight (highways)', fr)}${row("Total", tot, true)}</tbody></table>
-      <p class="sub">Public: ${pct(plan.metrics.coverage)} within ${S.opts.tauKm} km for ${rupL(plan.metrics.cost)}. e-Bus: ${nIN(B.fleet)} buses. Freight: ${Fr.highwayKm} km of highway, ${Fr.used.length} heavy-duty chargers reused${Fr.uncoveredKm ? `, ${Fr.uncoveredKm} km still uncovered` : ""}.</p>
+    const row = (n, x, b) => `<tr${b ? ' class="tot"' : ""}><td>${n}</td><td class="n">${x.sites}</td><td class="n">${x.guns}</td><td class="n">${x.mw.toFixed(1)}</td><td class="n nw">${rupL(x.cost)}</td><td class="n nw">${x.sub == null ? "—" : rupL(x.sub)}</td></tr>`;
+    const seg = (x, cls, n) => tot.cost ? `<i class="${cls}" style="width:${(x.cost / tot.cost * 100).toFixed(2)}%" title="${n}: ${rupL(x.cost)}"></i>` : "";
+    el.innerHTML = `${aspBadge(S.did)}<div class="kpis">
+        <div class="kpi"><b>${rupL(tot.cost)}</b><span>total cost</span></div><div class="kpi"><b>${rupL(tot.sub)}</b><span>PM E-DRIVE subsidy</span></div><div class="kpi"><b>${tot.mw.toFixed(1)} MW</b><span>new grid load</span></div></div>
+      <div class="splitbar" role="img" aria-label="Cost split">${seg(pub, "pub", "Public")}${seg(bus, "bus", "e-Bus")}${seg(fr, "frt", "Freight")}</div>
+      <table class="t all-t"><thead><tr><th></th><th class="n">Sites</th><th class="n">Guns</th><th class="n">MW</th><th class="n">Cost</th><th class="n">Subsidy</th></tr></thead><tbody>
+        ${row('<span class="sw-dot pub"></span>Public', pub)}${row('<span class="sw-dot bus"></span>e-Bus', bus)}${row('<span class="sw-dot frt"></span>Freight', fr)}${row("Total", tot, true)}</tbody></table>
+      <div class="mini3">
+        <div><b>Public</b><span>${pct(plan.metrics.coverage)} within ${S.opts.tauKm} km · +${people(plan.metrics.newlyCovered)} people</span></div>
+        <div><b>e-Bus</b><span>${nIN(B.fleet)} buses · ${B.totals.depots} depots · funded per PM-eBus Sewa sanction</span></div>
+        <div><b>Freight</b><span>${Fr.highwayKm} km of highway · ${Fr.used.length} heavy-duty reused${Fr.uncoveredKm ? ` · ${Fr.uncoveredKm} km uncovered` : " · fully covered"}</span></div></div>
       ${gridSummaryHTML(tot.mw)}
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${S.opts.pm.enabled ? `<button class="btn sm" id="all-sna">Annexures B/C/D (public + freight)</button>` : ""}<button class="btn sm ghost" id="all-bus">Depot list (CSV)</button>
         <button class="btn sm ghost" data-mode="atlas">Edit public plan</button><button class="btn sm ghost" data-mode="bus">Edit depots</button></div>`;
